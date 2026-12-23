@@ -3,12 +3,13 @@ use slint::{ComponentHandle, Model, ModelRc, VecModel};
 
 slint::slint! {
     #[edition = "1.19"]
-    import { ScrollView } from "std-widgets.slint";
+    import { Palette, ScrollView } from "std-widgets.slint";
     import "../assets/fonts/pixelify.ttf";
     import "../assets/fonts/jetbrains_mono.ttf";
     import "../assets/fonts/jetbrains_mono_bold.ttf";
     global Theme {
-        in-out property <bool> dark;
+        // Follows the system until the user picks a theme.
+        in-out property <bool> dark: Palette.color-scheme != ColorScheme.light;
         out property <color> on-primary: dark ? #1d2021 : #fbf1c7;
         out property <color> workspace: dark ? #1d2021 : #fbf1c7;
         out property <color> paper: dark ? #141617 : #f9f5d7;
@@ -64,6 +65,7 @@ slint::slint! {
         in property <string> hint;
         in property <bool> search;
         in property <bool> enabled: true;
+        callback key(KeyEvent) -> EventResult;
         callback edited(string);
         height: 48px; horizontal-stretch: 1;
         background: Theme.paper; border-radius: 4px; border-width: 2px;
@@ -75,6 +77,7 @@ slint::slint! {
             x: root.search ? 48px : 12px; width: parent.width - self.x - 12px; height: parent.height;
             vertical-alignment: center; enabled: root.enabled; single-line: true;
             accessible-label: root.hint; color: Theme.ink; text <=> root.text;
+            key-pressed(e) => { root.key(e) }
             edited => { root.edited(self.text); }
         }
     }
@@ -126,6 +129,15 @@ slint::slint! {
         title: "Notey";
         in-out property <bool> dark <=> Theme.dark;
         callback toggle-theme();
+        callback closing();
+        // Zero while closed. Each Ctrl+F adds one, which focuses the box again.
+        in-out property <int> finding;
+        in-out property <string> needle;
+        in-out property <int> match;
+        in-out property <string> matches;
+        in-out property <int> found-row: -1;
+        callback find(int);
+        callback end-find();
         in property <string> theme-error;
         preferred-width: 1060px;
         preferred-height: 700px;
@@ -175,6 +187,7 @@ slint::slint! {
             if event.text == "z" || event.text == "Z" { root.history-step(event.modifiers.shift); return accept; }
             if event.text == "y" { root.history-step(true); return accept; }
             if event.text == "n" { root.navigate(""); return accept; }
+            if event.text == "f" && !root.listing { root.finding += 1; return accept; }
             if event.text == Key.Tab {
                 if root.listing { root.navigate(root.note-id); }
                 else { root.card = 0; root.navigate("list"); }
@@ -188,7 +201,7 @@ slint::slint! {
             return reject;
         }
         forward-focus: keys;
-        changed note-id => { keys.focus(); }
+        changed note-id => { root.finding = 0; root.found-row = -1; keys.focus(); }
         changed listing => {
             if !root.listing { root.seek = 0; }
             if root.seek == 0 && root.card < 0 { keys.focus(); }
@@ -370,6 +383,22 @@ slint::slint! {
                         }
                     }
                 }
+                if !root.listing && root.finding > 0: HorizontalLayout { spacing: 8px;
+                    EntryField { search: true; hint: "Find in this note"; text <=> root.needle;
+                        property <int> asked: root.finding;
+                        init => { self.focus(); root.find(0); }
+                        changed asked => { if self.asked > 0 { self.focus(); } }
+                        edited => { root.find(0); }
+                        key(e) => {
+                            if e.text == Key.Return { root.find(e.modifiers.shift ? -1 : 1); return accept; }
+                            if e.text == Key.Escape { root.end-find(); return accept; }
+                            return reject;
+                        }
+                    }
+                    Label { text: root.matches; min-width: 96px; }
+                    Action { label: "Next"; glyph: @image-url("../assets/icons/icon_search.svg"); clicked => { root.find(1); } }
+                    Action { label: "Close"; glyph: @image-url("../assets/icons/icon_back.svg"); clicked => { root.end-find(); } }
+                }
                 if !root.listing: page := Page {
                     content-width: self.visible-width;
                     Rectangle {
@@ -394,10 +423,10 @@ slint::slint! {
                                 spacing: 16px;
                                 if row.marker >= 0: VerticalLayout { alignment: start; TaskBox { checked: row.done; label: row.content; enabled: !root.busy; toggled => { root.toggle(row.marker); } } }
                                 Rectangle {
-                                    horizontal-stretch: 1; min-height: max(root.rows.length == 1 && row.marker < 0 && !row.heading ? 360px : 32px,field.has-focus ? field.preferred-height : view.preferred-height);
+                                    horizontal-stretch: 1; min-height: max(root.rows.length == 1 && row.marker < 0 && !row.heading ? 360px : 32px,field.open ? field.preferred-height : view.preferred-height);
                                     view := StyledText {
-                                        visible: !field.has-focus;
-                                        text: field.has-focus ? @markdown("") : root.shown(row.content, row.done);
+                                        visible: !field.open;
+                                        text: field.open ? @markdown("") : root.shown(row.content, row.done);
                                         default-font-size: field.font-size; default-font-family: field.font-family;
                                         default-color: field.ink; link-color: Theme.success;
                                         width: parent.width; y: 0px;
@@ -407,7 +436,13 @@ slint::slint! {
                                         width: parent.width; height: parent.height; text: row.content; wrap: word-wrap; single-line: false; enabled: !root.busy && (self.has-focus || !root.ctrl || root.caret-row == i);
                                         vertical-alignment: top;
                                         property <color> ink: row.done ? Theme.support : row.heading ? Theme.success : Theme.ink;
-                                        color: self.has-focus ? self.ink : transparent;
+                                        color: self.open ? self.ink : transparent;
+                                        property <bool> found: root.found-row == i;
+                                        property <bool> open: self.has-focus || self.found;
+                                        property <int> found-at: self.found ? root.match : -1;
+                                        changed found-at => {
+                                            if self.found { self.set-selection-offsets(root.caret-anchor, root.caret); }
+                                        }
                                         font-size: row.heading ? 20px : 17px;
                                         font-family: row.heading ? "Pixelify Sans" : "JetBrains Mono";
                                         font-weight: row.heading ? 600 : 400;
@@ -437,7 +472,7 @@ slint::slint! {
                                         property <length> line;
                                         cursor-position-changed(p) => {
                                             self.line = p.y;
-                                            if self.has-focus { page.reveal(self.absolute-position.y + p.y, 2 * self.font-size); }
+                                            if self.open { page.reveal(self.absolute-position.y + p.y, 2 * self.font-size); }
                                         }
                                         init => {
                                             if root.caret-row == i {
@@ -648,6 +683,34 @@ fn format(ui: &Editor, index: i32, from: i32, to: i32, key: &str, shift: bool) -
     true
 }
 
+/// Row and byte range of every match, ignoring case.
+fn find_all(rows: &[Line], needle: &str) -> Vec<(i32, i32, i32)> {
+    let needle: String = needle.to_lowercase();
+    let mut found = vec![];
+    for (row, line) in rows.iter().enumerate() {
+        let mut next = 0;
+        for (start, _) in line.content.char_indices() {
+            if needle.is_empty() || start < next {
+                continue;
+            }
+            let mut rest = needle.as_str();
+            for (at, c) in line.content[start..].char_indices() {
+                let lower: String = c.to_lowercase().collect();
+                let Some(left) = rest.strip_prefix(lower.as_str()) else {
+                    break;
+                };
+                rest = left;
+                if rest.is_empty() {
+                    next = start + at + c.len_utf8();
+                    found.push((row as i32, start as i32, next as i32));
+                    break;
+                }
+            }
+        }
+    }
+    found
+}
+
 fn editor() -> Result<Editor, slint::PlatformError> {
     let ui = Editor::new()?;
     let weak = ui.as_weak();
@@ -729,6 +792,43 @@ fn editor() -> Result<Editor, slint::PlatformError> {
             .unwrap_or_else(|| slint::StyledText::from_plain_text(&text))
     });
     let weak = ui.as_weak();
+    ui.on_find(move |step| {
+        let Some(ui) = weak.upgrade() else { return };
+        let rows: Vec<_> = ui.get_rows().iter().collect();
+        let found = find_all(&rows, &ui.get_needle());
+        ui.set_found_row(-1);
+        if found.is_empty() {
+            let none = !ui.get_needle().is_empty();
+            ui.set_matches(if none { "No matches" } else { "" }.into());
+            return;
+        }
+        let at = if step == 0 { 0 } else { ui.get_match() + step };
+        let at = at.rem_euclid(found.len() as i32);
+        let (row, start, end) = found[at as usize];
+        ui.set_match(at);
+        ui.set_matches(format!("{} of {}", at + 1, found.len()).into());
+        ui.set_caret_anchor(start);
+        ui.set_caret(end);
+        ui.set_found_row(row);
+    });
+    let weak = ui.as_weak();
+    ui.on_end_find(move || {
+        let Some(ui) = weak.upgrade() else { return };
+        ui.set_finding(0);
+        let row = ui.get_found_row();
+        ui.set_found_row(-1);
+        // Leaves the match selected and ready to edit.
+        let row = ui
+            .get_rows()
+            .row_data(row.max(0) as usize)
+            .filter(|_| row >= 0);
+        let (from, to) = (ui.get_caret_anchor(), ui.get_caret());
+        match row {
+            Some(row) => place_caret(&ui, row.start + from, row.start + to),
+            None => place_caret(&ui, 0, 0),
+        }
+    });
+    let weak = ui.as_weak();
     ui.on_move_caret(move |to| {
         if let Some(ui) = weak.upgrade() {
             place_caret(&ui, to, to);
@@ -766,7 +866,7 @@ fn configure_theme(ui: &Editor, directory: std::path::PathBuf) {
     let path = directory.join("appearance");
     match std::fs::read_to_string(&path) {
         Ok(value) => ui.set_dark(value.trim() == "dark"),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => ui.set_dark(true),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         Err(_) => ui.set_theme_error("Could not read the appearance setting.".into()),
     }
     let weak = ui.as_weak();
@@ -787,6 +887,49 @@ fn configure_theme(ui: &Editor, directory: std::path::PathBuf) {
     });
 }
 
+// Position is left to the system: a saved one could be on a monitor that is gone.
+fn configure_window(ui: &Editor, directory: std::path::PathBuf) {
+    let path = directory.join("window");
+    let read = |path: &std::path::Path| -> Option<(f32, f32, bool)> {
+        let text = std::fs::read_to_string(path).ok()?;
+        let mut parts = text.split_whitespace();
+        let mut side = || {
+            parts
+                .next()?
+                .parse()
+                .ok()
+                .filter(|v| (480. ..=10000.).contains(v))
+        };
+        Some((side()?, side()?, parts.next()? == "maximized"))
+    };
+    if let Some((width, height, maximized)) = read(&path) {
+        ui.window().set_size(slint::LogicalSize::new(width, height));
+        // shortcut: the first state report undoes this if set sooner, use a window event if Slint adds one.
+        let weak = ui.as_weak();
+        slint::Timer::single_shot(std::time::Duration::from_millis(200), move || {
+            if let Some(ui) = weak.upgrade() {
+                ui.window().set_maximized(maximized);
+            }
+        });
+    }
+    let weak = ui.as_weak();
+    ui.on_closing(move || {
+        let Some(ui) = weak.upgrade() else { return };
+        let window = ui.window();
+        let size = window.size().to_logical(window.scale_factor());
+        let maximized = window.is_maximized();
+        // Keep the size to return to when leaving maximized.
+        let (width, height) = match read(&path) {
+            Some((w, h, _)) if maximized => (w, h),
+            _ => (size.width, size.height),
+        };
+        let state = if maximized { "maximized" } else { "normal" };
+        // Losing the window size is not worth interrupting a close.
+        let _ = std::fs::create_dir_all(&directory)
+            .and_then(|_| std::fs::write(&path, format!("{width} {height} {state}")));
+    });
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let ui = editor()?;
     let config = std::env::var_os(if cfg!(windows) {
@@ -799,6 +942,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     .or_else(|| std::env::var_os("HOME").map(|v| std::path::PathBuf::from(v).join(".config")))
     .ok_or("Cannot locate desktop settings directory")?;
     configure_theme(&ui, config.join("notey"));
+    configure_window(&ui, config.join("notey"));
     if std::env::args().any(|arg| arg == "--large") {
         ui.set_body(
             "A line of sample text for the editor.  \n"
@@ -999,6 +1143,24 @@ fn switch_before_debounce_and_recover_failed_switch() {
 }
 
 #[test]
+fn window_size_survives_and_bad_values_are_ignored() {
+    i_slint_backend_testing::init_no_event_loop();
+    let settings = tempfile::tempdir().unwrap();
+    let open = || {
+        let ui = editor().unwrap();
+        ui.window().set_size(slint::LogicalSize::new(1060., 700.));
+        configure_window(&ui, settings.path().into());
+        ui
+    };
+    let ui = open();
+    ui.window().set_size(slint::LogicalSize::new(900., 650.));
+    ui.invoke_closing();
+    assert_eq!(open().window().size().width, 900);
+    std::fs::write(settings.path().join("window"), "NaN 9e9 normal").unwrap();
+    assert_eq!(open().window().size().width, 1060);
+}
+
+#[test]
 fn theme_survives_reopening_and_leaves_source_intact() {
     i_slint_backend_testing::init_no_event_loop();
     let settings = tempfile::tempdir().unwrap();
@@ -1161,6 +1323,22 @@ fn shortcuts_format_the_selection_and_keep_the_caret() {
         "{}",
         body()
     );
+
+    start("Éa x\n# éA\n- [ ] éa");
+    press(&ctrl, "f");
+    for c in ["é", "a"] {
+        press(&[], c);
+    }
+    assert_eq!(ui.get_matches(), "1 of 3");
+    press(&[], &enter);
+    assert_eq!(ui.get_matches(), "2 of 3");
+    press(&[Key::Shift], &enter);
+    press(&[Key::Shift], &enter);
+    assert_eq!(ui.get_matches(), "3 of 3");
+    assert_eq!(body(), "Éa x\n# éA\n- [ ] éa");
+    press(&[], &key(Key::Escape));
+    press(&[], "b");
+    assert_eq!(body(), "Éa x\n# éA\n- [ ] b");
 
     let wait = || {
         for _ in 0..200 {
