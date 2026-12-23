@@ -784,3 +784,18 @@ fn block_type_works_on_an_empty_last_line() {
     assert!(heading("```\na\n", 2).is_err());
     assert!(heading("a\n", 2).is_err());
 }
+
+#[test]
+fn enter_continues_a_list_and_ends_it_on_an_empty_item() {
+    use notey_core::edit::{EditCommand, apply};
+    let enter = |source: &str, at: usize| {
+        apply(source, EditCommand::NewLine { start: at, end: at }).map(|r| (r.text, r.sel_start))
+    };
+    assert_eq!(enter("- é", 3).unwrap(), ("- é\n- ".into(), 6));
+    assert_eq!(enter("  9. ab", 6).unwrap().0, "  9. a\n  10. b");
+    assert_eq!(enter("- [x] a\r\nz", 7).unwrap().0, "- [x] a\r\n- [ ] \r\nz");
+    assert_eq!(enter("- a\n- ", 6).unwrap(), ("- a\n".into(), 4));
+    for (source, at) in [("plain", 5), ("# a", 3), ("- a", 1), ("```\n- a\n```", 7)] {
+        assert!(enter(source, at).is_err(), "{source}");
+    }
+}
