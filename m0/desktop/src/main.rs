@@ -109,6 +109,16 @@ slint::slint! {
         }
         hit := TouchArea { enabled: root.enabled; clicked => { root.clicked(); } }
     }
+    // Scrolls an item into view when the keyboard reaches it.
+    component Page inherits ScrollView {
+        vertical-stretch: 1;
+        public function reveal(top: length, height: length) {
+            if top < root.absolute-position.y { root.content-y += root.absolute-position.y - top; }
+            else if top + height > root.absolute-position.y + root.visible-height {
+                root.content-y -= top + height - root.absolute-position.y - root.visible-height;
+            }
+        }
+    }
     export struct NoteItem { id: string, heading: string, excerpt: string, date: string }
     export struct Line { content: string, struck: styled-text, start: int, end: int, marker: int, done: bool, heading: bool, code: bool }
     export component Editor inherits Window {
@@ -151,6 +161,8 @@ slint::slint! {
         in-out property <int> caret-row: -1;
         in-out property <int> caret-anchor;
         in-out property <int> caret;
+        // Card that takes focus when the list appears.
+        property <int> card: -1;
         // Above zero sends focus to the search box.
         property <int> seek;
         function app-key(event: KeyEvent) -> EventResult {
@@ -158,6 +170,11 @@ slint::slint! {
             if event.text == "z" || event.text == "Z" { root.history-step(event.modifiers.shift); return accept; }
             if event.text == "y" { root.history-step(true); return accept; }
             if event.text == "n" { root.navigate(""); return accept; }
+            if event.text == Key.Tab {
+                if root.listing { root.navigate(root.note-id); }
+                else { root.card = 0; root.navigate("list"); }
+                return accept;
+            }
             if event.text == "k" || event.text == "p" {
                 root.seek += 1;
                 if !root.listing || root.in-trash { root.navigate("list"); }
@@ -169,8 +186,9 @@ slint::slint! {
         changed note-id => { keys.focus(); }
         changed listing => {
             if !root.listing { root.seek = 0; }
-            if root.seek == 0 { keys.focus(); }
+            if root.seek == 0 && root.card < 0 { keys.focus(); }
         }
+        changed notes => { if root.card >= 0 && root.notes.length == 0 { root.card = -1; keys.focus(); } }
         callback queue-save();
         callback flush-soon();
         callback refresh();
@@ -300,11 +318,11 @@ slint::slint! {
                 if root.listing && root.notes.length == 0: Text { height: 32px; color: Theme.ink;
                     text: root.in-trash ? "Trash is empty." : "No notes match your search.";
                 }
-                if root.listing: ScrollView {
-                    content-width: self.visible-width; vertical-stretch: 1;
+                if root.listing: list := Page {
+                    content-width: self.visible-width;
                     VerticalLayout { spacing: 16px; alignment: start;
-                        for note in root.notes: Rectangle {
-                            border-width: 2px; border-color: open.has-hover ? Theme.primary : Theme.line; border-radius: 4px; height: 118px;
+                        for note[i] in root.notes: tile := Rectangle {
+                            border-width: 2px; border-color: open.has-hover || opener.has-focus ? Theme.primary : Theme.line; border-radius: 4px; height: 118px;
                             background: Theme.paper;
                             HorizontalLayout { padding: 16px; spacing: 16px;
                                 Rectangle {
@@ -315,6 +333,21 @@ slint::slint! {
                                             Text { text: note.date; color: Theme.support; font-size: 14px; vertical-alignment: center; }
                                         }
                                         Text { text: note.excerpt; wrap: word-wrap; overflow: elide; height: 50px; color: Theme.support; }
+                                    }
+                                    opener := FocusScope {
+                                        enabled: !root.busy && !root.in-trash;
+                                        accessible-role: button;
+                                        accessible-label: note.heading == "" ? "Untitled note" : note.heading;
+                                        accessible-action-default => { root.navigate(note.id); }
+                                        init => {
+                                            if i == min(root.card, root.notes.length - 1) { root.card = -1; self.focus(); }
+                                        }
+                                        changed has-focus => { if self.has-focus { list.reveal(tile.absolute-position.y, tile.height); } }
+                                        key-pressed(e) => {
+                                            if e.text == Key.Return || e.text == " " { root.navigate(note.id); return accept; }
+                                            if e.text == Key.Backspace && e.modifiers.control { root.card = i; root.navigate("move:" + note.id); return accept; }
+                                            return reject;
+                                        }
                                     }
                                     open := TouchArea { enabled: !root.busy && !root.in-trash; clicked => { root.navigate(note.id); } }
                                 }
@@ -330,8 +363,8 @@ slint::slint! {
                         }
                     }
                 }
-                if !root.listing: ScrollView {
-                    content-width: self.visible-width; vertical-stretch: 1;
+                if !root.listing: page := Page {
+                    content-width: self.visible-width;
                     Rectangle {
                         min-height: 560px; background: Theme.paper; border-radius: 4px; border-width: 2px; border-color: Theme.line;
                         VerticalLayout { padding: 32px; spacing: 16px; alignment: start;
@@ -984,5 +1017,23 @@ fn shortcuts_format_the_selection_and_keep_the_caret() {
     press(&[], "c");
     wait();
     assert_eq!(ui.get_query(), "c");
+
+    let key = |k: Key| slint::SharedString::from(k);
+    press(&[], &key(Key::Backspace));
+    wait();
+    let count = ui.get_notes().row_count();
+    press(&ctrl, &key(Key::Tab));
+    wait();
+    assert!(!ui.get_listing());
+    press(&ctrl, &key(Key::Tab));
+    wait();
+    press(&ctrl, &key(Key::Backspace));
+    wait();
+    assert_eq!(ui.get_notes().row_count(), count - 1);
+    let next = ui.get_notes().row_data(0).unwrap().id;
+    press(&[], &key(Key::Return));
+    wait();
+    assert!(!ui.get_listing());
+    assert_eq!(ui.get_note_id(), next);
     ui.hide().unwrap();
 }
