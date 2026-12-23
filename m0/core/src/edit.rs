@@ -255,7 +255,7 @@ fn range_bytes(s: &str, start: usize, end: usize) -> Result<(usize, usize), Stri
 
 fn line_spans(source: &str) -> Vec<(usize, usize, Row<'_>)> {
     let mut offset = 0;
-    source
+    let mut lines: Vec<_> = source
         .split_inclusive('\n')
         .zip(crate::preview(source))
         .map(|(line, row)| {
@@ -263,7 +263,19 @@ fn line_spans(source: &str) -> Vec<(usize, usize, Row<'_>)> {
             offset += line.len();
             (start, offset, row)
         })
-        .collect()
+        .collect();
+    // The caret can sit on an empty last line, which the preview does not list.
+    if source.is_empty() || source.ends_with('\n') {
+        let row = Row {
+            text: "",
+            task: None,
+            code: crate::preview(&format!("{source}x"))
+                .last()
+                .is_some_and(|r| r.code),
+        };
+        lines.push((offset, offset, row));
+    }
+    lines
 }
 
 fn reject_code_range(source: &str, start_b: usize, end_b: usize) -> Result<(), String> {
@@ -272,7 +284,7 @@ fn reject_code_range(source: &str, start_b: usize, end_b: usize) -> Result<(), S
             continue;
         }
         let overlaps = if start_b == end_b {
-            (ls <= start_b && start_b < le)
+            (ls <= start_b && (start_b < le || ls == le))
                 || (start_b == source.len() && le == source.len() && !source.ends_with('\n'))
         } else {
             ls < end_b && start_b < le

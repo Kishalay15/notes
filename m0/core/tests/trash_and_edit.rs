@@ -770,3 +770,17 @@ fn missing_or_corrupt_index_rebuilds_cleanly() {
         );
     }
 }
+
+#[test]
+fn block_type_works_on_an_empty_last_line() {
+    use notey_core::edit::{BlockKind, EditCommand, apply};
+    let heading = |source: &str, line| {
+        let kind = BlockKind::Heading(1);
+        apply(source, EditCommand::SetBlockType { line, kind }).map(|r| r.text)
+    };
+    assert_eq!(heading("", 0).unwrap(), "# ");
+    assert_eq!(heading("a\n", 1).unwrap(), "a\n# ");
+    assert_eq!(heading("```\na\n```\n", 3).unwrap(), "```\na\n```\n# ");
+    assert!(heading("```\na\n", 2).is_err());
+    assert!(heading("a\n", 2).is_err());
+}

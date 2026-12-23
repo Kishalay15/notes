@@ -147,18 +147,29 @@ slint::slint! {
         in property <bool> can-undo;
         in property <bool> can-redo;
         callback history-step(bool);
-        function history-key(event: KeyEvent) -> EventResult {
-            if event.modifiers.control && !event.modifiers.alt && root.note-id != "" {
-                if event.text == "z" || event.text == "Z" {
-                    root.history-step(event.modifiers.shift);
-                    return accept;
-                }
-                if event.text == "y" {
-                    root.history-step(true);
-                    return accept;
-                }
+        callback format(int, int, int, string, bool) -> bool;
+        in-out property <int> caret-row: -1;
+        in-out property <int> caret-anchor;
+        in-out property <int> caret;
+        // Above zero sends focus to the search box.
+        property <int> seek;
+        function app-key(event: KeyEvent) -> EventResult {
+            if !event.modifiers.control || event.modifiers.alt || root.busy || root.note-id == "" { return reject; }
+            if event.text == "z" || event.text == "Z" { root.history-step(event.modifiers.shift); return accept; }
+            if event.text == "y" { root.history-step(true); return accept; }
+            if event.text == "n" { root.navigate(""); return accept; }
+            if event.text == "k" || event.text == "p" {
+                root.seek += 1;
+                if !root.listing || root.in-trash { root.navigate("list"); }
+                return accept;
             }
             return reject;
+        }
+        forward-focus: keys;
+        changed note-id => { keys.focus(); }
+        changed listing => {
+            if !root.listing { root.seek = 0; }
+            if root.seek == 0 { keys.focus(); }
         }
         callback queue-save();
         callback flush-soon();
@@ -171,6 +182,8 @@ slint::slint! {
         default-font-family: "JetBrains Mono";
         default-font-size: 16px;
         icon: @image-url("../assets/logo.png");
+        keys := FocusScope {
+        key-pressed(e) => { root.app-key(e) }
         VerticalLayout {
             x: 0px; y: 0px; width: root.width; height: root.height;
             spacing: 16px; padding-bottom: 16px;
@@ -278,6 +291,9 @@ slint::slint! {
                     height: 80px; spacing: 8px;
                     Label { text: "Search your notes"; }
                     EntryField { search: true; hint: "Type a title or word to find a note...";
+                        property <int> seek: root.seek;
+                        init => { if root.seek > 0 { self.focus(); } }
+                        changed seek => { if root.seek > 0 { self.focus(); } }
                         text <=> root.query; enabled: !root.busy || root.searching;
                         edited(t) => { root.navigate("search:" + t); } }
                 }
@@ -319,11 +335,13 @@ slint::slint! {
                     Rectangle {
                         min-height: 560px; background: Theme.paper; border-radius: 4px; border-width: 2px; border-color: Theme.line;
                         VerticalLayout { padding: 32px; spacing: 16px; alignment: start;
-                            FocusScope {
+                            Rectangle {
                                 height: 36px;
-                                key-pressed(e) => { root.history-key(e) }
                                 if root.heading == "": Text { width: parent.width; horizontal-alignment: left; text: "Untitled note"; color: Theme.support; font-family: "Pixelify Sans"; font-weight: 600; font-size: 30px; }
                                 TextInput { width: parent.width; height: parent.height; color: Theme.primary; text: root.heading; edited => { if root.valid-title(self.text) {root.heading=self.text;} else {self.text=root.heading;} } single-line: true; enabled: !root.busy;
+                                    key-pressed(e) => { root.app-key(e) }
+                                    property <string> source: root.heading;
+                                    changed source => { if self.text != self.source { self.text = self.source; } }
                                     accessible-label: "Note title"; font-size: 30px; font-family: "Pixelify Sans"; font-weight: 600; }
                             }
                             Text { text: ">_ " + root.modified; color: Theme.support; font-size: 14px; }
@@ -331,9 +349,8 @@ slint::slint! {
                             for row[i] in root.rows: HorizontalLayout {
                                 spacing: 16px;
                                 if row.marker >= 0: VerticalLayout { alignment: start; TaskBox { checked: row.done; label: row.content; enabled: !root.busy; toggled => { root.toggle(row.marker); } } }
-                                FocusScope {
+                                Rectangle {
                                     horizontal-stretch: 1; min-height: max(root.rows.length == 1 && row.marker < 0 && !row.heading ? 360px : 32px,field.preferred-height);
-                                    key-pressed(e) => { root.history-key(e) }
                                     if row.done && !field.has-focus: StyledText {
                                         text: row.struck; default-font-size: 17px; default-color: Theme.support;
                                         width: parent.width; y: 0px;
@@ -345,6 +362,23 @@ slint::slint! {
                                         font-size: row.heading ? 20px : 17px;
                                         font-family: row.heading ? "Pixelify Sans" : "JetBrains Mono";
                                         font-weight: row.heading ? 600 : 400;
+                                        accessible-label: row.heading ? "Heading" : row.marker >= 0 ? "Checklist item" : "Note body";
+                                        // Typing breaks the text binding, so undo has to push its text back.
+                                        property <string> source: row.content;
+                                        changed source => { if self.text != self.source { self.text = self.source; } }
+                                        // Runs before the field's own cut and undo keys.
+                                        key-pressed(e) => {
+                                            if e.modifiers.control && !e.modifiers.alt && !root.busy
+                                                && root.format(i, self.anchor-position-byte-offset, self.cursor-position-byte-offset, e.text, e.modifiers.shift) { return accept; }
+                                            return root.app-key(e);
+                                        }
+                                        init => {
+                                            if root.caret-row == i {
+                                                root.caret-row = -1;
+                                                self.focus();
+                                                self.set-selection-offsets(root.caret-anchor, root.caret);
+                                            }
+                                        }
                                         edited => { root.edit(i,self.text); }
                                         changed has-focus => { if !self.has-focus { root.flush-soon(); } }
                                     }
@@ -367,6 +401,7 @@ slint::slint! {
                     if !root.listing: Text { color: Theme.support; font-size: 14px; text: root.count + (root.count == 1 ? " word" : " words"); vertical-alignment: center; }
                 }
             }
+        }
         }
     }
 }
@@ -435,6 +470,74 @@ fn apply_edit(ui: &Editor, source: String) {
     update(ui);
 }
 
+/// Applies a SPEC-EDITOR shortcut to a selection in one row. Returns false for any other key.
+fn format(ui: &Editor, index: i32, from: i32, to: i32, key: &str, shift: bool) -> bool {
+    use notey_core::edit::{BlockKind::*, EditCommand, Style, apply};
+    let source = ui.get_body();
+    let Some(row) = ui.get_rows().row_data(index as usize) else {
+        return false;
+    };
+    // Row offsets only fit the text they were built from.
+    if source != ui.get_rendered_source() {
+        return false;
+    }
+    let chars = |byte: i32| source[..byte as usize].chars().count();
+    let (from, to) = (row.start + from, row.start + to);
+    let (start, end) = (chars(from), chars(to));
+    let inline = |style| EditCommand::ToggleInline { start, end, style };
+    let block = |kind| EditCommand::SetBlockType {
+        line: source[..to as usize].matches('\n').count(),
+        kind,
+    };
+    let link = key == "l" && !shift;
+    // shortcut: shifted keys match a US layout, use physical keys if other layouts are reported.
+    let command = match (key, shift) {
+        ("b", false) => inline(Style::Bold),
+        ("i", false) => inline(Style::Italic),
+        ("X" | "x", true) => inline(Style::Strike),
+        ("e", false) => inline(Style::Code),
+        ("E" | "e", true) => block(CodeBlock),
+        (">" | ".", true) => block(Quote),
+        ("1", false) => block(Heading(1)),
+        ("2", false) => block(Heading(2)),
+        ("3", false) => block(Heading(3)),
+        ("0", false) => block(Paragraph),
+        ("&" | "7", true) => block(NumberedList),
+        ("*" | "8", true) => block(BulletList),
+        // Reapplying would clear a ticked box.
+        ("(" | "9", true) if row.marker >= 0 => return true,
+        ("(" | "9", true) => block(Checklist),
+        ("l", false) => EditCommand::InsertLink {
+            start,
+            end,
+            url: "https://".into(),
+        },
+        _ => return false,
+    };
+    match apply(&source, command) {
+        Ok(result) => {
+            let byte = |chars: usize| {
+                let text = &result.text;
+                text.char_indices().nth(chars).map_or(text.len(), |c| c.0) as i32
+            };
+            // Leave the caret inside the link's address.
+            let back = usize::from(link);
+            let (from, to) = (byte(result.sel_start - back), byte(result.sel_end - back));
+            apply_edit(ui, result.text);
+            let rows: Vec<_> = ui.get_rows().iter().collect();
+            if let Some(i) = rows.iter().position(|r| r.start <= from && to <= r.end) {
+                ui.set_caret_anchor(from - rows[i].start);
+                ui.set_caret(to - rows[i].start);
+                ui.set_caret_row(i as i32);
+            }
+            // New rows create new fields, which take the caret as they appear.
+            ui.set_rows(ModelRc::new(VecModel::from(rows)));
+        }
+        Err(e) => ui.set_edit_warning(e.into()),
+    }
+    true
+}
+
 fn editor() -> Result<Editor, slint::PlatformError> {
     let ui = Editor::new()?;
     let weak = ui.as_weak();
@@ -500,6 +603,19 @@ fn editor() -> Result<Editor, slint::PlatformError> {
             source.push_str(if heading { "# " } else { "- [ ] " });
             apply_edit(&ui, source);
         }
+    });
+    let weak = ui.as_weak();
+    ui.on_format(move |index, anchor, caret, key, shift| {
+        weak.upgrade().is_some_and(|ui| {
+            format(
+                &ui,
+                index,
+                anchor.min(caret),
+                anchor.max(caret),
+                &key,
+                shift,
+            )
+        })
     });
     let weak = ui.as_weak();
     ui.on_toggle(move |position| {
@@ -766,4 +882,107 @@ fn theme_survives_reopening_and_leaves_source_intact() {
         assert_eq!(ui.get_body(), "# Notes\n- [x] Tea");
         assert!(ui.get_theme_error().is_empty());
     }
+}
+
+#[test]
+fn shortcuts_format_the_selection_and_keep_the_caret() {
+    use slint::platform::{Key, WindowEvent};
+    i_slint_backend_testing::init_no_event_loop();
+    let temp = tempfile::tempdir().unwrap();
+    let draft = notey_core::vault::Draft::open(temp.path(), "test").unwrap();
+    let ui = editor().unwrap();
+    storage::attach(&ui, draft);
+    ui.show().unwrap();
+    let tick = || {
+        i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(65));
+        slint::platform::update_timers_and_animations();
+    };
+    let press = |modifiers: &[Key], text: &str| {
+        let keys = modifiers.iter().map(|k| slint::SharedString::from(*k));
+        let keys: Vec<_> = keys.chain([text.into()]).collect();
+        for text in keys.iter().cloned() {
+            ui.window().dispatch_event(WindowEvent::KeyPressed { text });
+        }
+        for text in keys.into_iter().rev() {
+            ui.window()
+                .dispatch_event(WindowEvent::KeyReleased { text });
+        }
+        tick();
+    };
+    let ctrl = [Key::Control];
+    let both = [Key::Control, Key::Shift];
+    let body = || ui.get_body().to_string();
+    let body_field = || {
+        ui.set_caret_anchor(0);
+        ui.set_caret(0);
+        ui.set_caret_row(0);
+        ui.set_rows(ModelRc::new(VecModel::from_iter(ui.get_rows().iter())));
+        tick();
+    };
+
+    tick();
+    body_field();
+    press(&ctrl, "1");
+    assert_eq!(body(), "# ");
+    press(&[], "é");
+    assert_eq!(body(), "# é");
+    press(&ctrl, "0");
+    assert_eq!(body(), "é");
+    press(&ctrl, "a");
+    press(&ctrl, "b");
+    assert_eq!(body(), "**é**");
+    press(&ctrl, "b");
+    assert_eq!(body(), "é");
+    press(&both, "X");
+    assert_eq!(body(), "~~é~~");
+    press(&ctrl, "z");
+    assert_eq!(body(), "é");
+    press(&ctrl, "y");
+    assert_eq!(body(), "~~é~~");
+
+    ui.set_body("site".into());
+    tick();
+    body_field();
+    press(&[], "a");
+    assert_eq!(body(), "asite");
+    press(&ctrl, "z");
+    assert_eq!(body(), "site");
+    press(&[], "b");
+    assert!(!body().contains('a'), "{}", body());
+    press(&ctrl, "z");
+    press(&ctrl, "a");
+    press(&ctrl, "l");
+    press(&[], "x");
+    assert_eq!(body(), "[site](https://x)");
+    press(&both, "(");
+    assert_eq!(body(), "- [ ] [site](https://x)");
+
+    ui.set_body("```\ncode\n```".into());
+    tick();
+    body_field();
+    press(&ctrl, "b");
+    assert_eq!(body(), "```\ncode\n```");
+    assert!(ui.get_edit_warning().contains("code block"));
+
+    let wait = || {
+        for _ in 0..200 {
+            tick();
+            if !ui.get_busy() {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        panic!("navigation timed out");
+    };
+    let first = ui.get_note_id();
+    press(&ctrl, "n");
+    wait();
+    assert_ne!(ui.get_note_id(), first);
+    press(&ctrl, "k");
+    wait();
+    assert!(ui.get_listing());
+    press(&[], "c");
+    wait();
+    assert_eq!(ui.get_query(), "c");
+    ui.hide().unwrap();
 }
