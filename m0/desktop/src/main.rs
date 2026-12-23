@@ -124,7 +124,9 @@ slint::slint! {
         }
     }
     export struct NoteItem { id: string, heading: string, excerpt: string, date: string }
-    export struct Line { content: string, start: int, end: int, marker: int, done: bool, heading: bool }
+    export struct Line { content: string, task: bool, done: bool, heading: bool }
+    // Kept apart from the rows: these shift on every key, and a changed row is laid out again.
+    export struct Span { start: int, end: int, marker: int }
     export component Editor inherits Window {
         title: "Notey";
         in-out property <bool> dark <=> Theme.dark;
@@ -164,6 +166,7 @@ slint::slint! {
         changed heading => { root.queue-save(); }
         in-out property <string> body;
         in property <[Line]> rows;
+        in property <[Span]> spans;
         in property <int> count;
         in property <string> rendered-source;
         in property <string> status: "Temporary sample";
@@ -408,9 +411,9 @@ slint::slint! {
                                 height: 36px;
                                 if root.heading == "": Text { width: parent.width; horizontal-alignment: left; text: "Untitled note"; color: Theme.support; font-family: "Pixelify Sans"; font-weight: 600; font-size: 30px; }
                                 TextInput { width: parent.width; height: parent.height; color: Theme.primary; text: root.heading; edited => { if root.valid-title(self.text) {root.heading=self.text;} else {self.text=root.heading;} } single-line: true; enabled: !root.busy;
-                                    accepted => { root.move-caret(root.rows[0].start); }
+                                    accepted => { root.move-caret(root.spans[0].start); }
                                     key-pressed(e) => {
-                                        if e.text == Key.DownArrow { root.move-caret(root.rows[0].start); return accept; }
+                                        if e.text == Key.DownArrow { root.move-caret(root.spans[0].start); return accept; }
                                         return root.app-key(e);
                                     }
                                     property <string> source: root.heading;
@@ -421,9 +424,9 @@ slint::slint! {
                             Rectangle { height: 2px; background: Theme.line; }
                             for row[i] in root.rows: HorizontalLayout {
                                 spacing: 16px;
-                                if row.marker >= 0: VerticalLayout { alignment: start; TaskBox { checked: row.done; label: row.content; enabled: !root.busy; toggled => { root.toggle(row.marker); } } }
+                                if row.task: VerticalLayout { alignment: start; TaskBox { checked: row.done; label: row.content; enabled: !root.busy; toggled => { root.toggle(root.spans[i].marker); } } }
                                 Rectangle {
-                                    horizontal-stretch: 1; min-height: max(root.rows.length == 1 && row.marker < 0 && !row.heading ? 360px : 32px,field.open ? field.preferred-height : view.preferred-height);
+                                    horizontal-stretch: 1; min-height: max(root.rows.length == 1 && !row.task && !row.heading ? 360px : 32px,field.open ? field.preferred-height : view.preferred-height);
                                     view := StyledText {
                                         visible: !field.open;
                                         text: field.open ? @markdown("") : root.shown(row.content, row.done);
@@ -446,7 +449,7 @@ slint::slint! {
                                         font-size: row.heading ? 20px : 17px;
                                         font-family: row.heading ? "Pixelify Sans" : "JetBrains Mono";
                                         font-weight: row.heading ? 600 : 400;
-                                        accessible-label: row.heading ? "Heading" : row.marker >= 0 ? "Checklist item" : "Note body";
+                                        accessible-label: row.heading ? "Heading" : row.task ? "Checklist item" : "Note body";
                                         // Typing breaks the text binding, so undo has to push its text back.
                                         property <string> source: row.content;
                                         changed source => { if self.text != self.source { self.text = self.source; } }
@@ -459,11 +462,11 @@ slint::slint! {
                                                 && root.format(i, self.anchor-position-byte-offset, self.cursor-position-byte-offset, e.text, e.modifiers.shift) { return accept; }
                                             if e.modifiers.control || e.modifiers.shift { return reject; }
                                             if e.text == Key.UpArrow && i > 0 && self.line <= 0px {
-                                                root.move-caret(root.rows[i - 1].end);
+                                                root.move-caret(root.spans[i - 1].end);
                                                 return accept;
                                             }
                                             if e.text == Key.DownArrow && i + 1 < root.rows.length && self.line + 2 * self.font-size > self.preferred-height {
-                                                root.move-caret(root.rows[i + 1].start);
+                                                root.move-caret(root.spans[i + 1].start);
                                                 return accept;
                                             }
                                             return reject;
@@ -510,23 +513,28 @@ slint::slint! {
 
 fn update(editor: &Editor) {
     let body = editor.get_body();
-    let mut lines: Vec<_> = notey_core::blocks(&body)
-        .into_iter()
-        .map(|b| Line {
-            start: b.start,
-            end: b.end,
-            marker: b.marker,
-            done: b.done,
-            heading: b.heading,
-            content: Default::default(),
+    // Slint lays out a whole field on every key, so long ones make typing lag.
+    let blocks = notey_core::blocks(&body, 4000);
+    let mut count = 0;
+    let lines: Vec<_> = blocks
+        .iter()
+        .map(|b| {
+            let text = &body[b.start as usize..b.end as usize];
+            count += text.split_whitespace().count();
+            Line {
+                content: text.into(),
+                task: b.marker >= 0,
+                done: b.done,
+                heading: b.heading,
+            }
         })
         .collect();
-    let mut count = 0;
-    for line in &mut lines {
-        let text = &body[line.start as usize..line.end as usize];
-        count += text.split_whitespace().count();
-        line.content = text.into();
-    }
+    let spans = blocks.iter().map(|b| Span {
+        start: b.start,
+        end: b.end,
+        marker: b.marker,
+    });
+    editor.set_spans(ModelRc::new(VecModel::from_iter(spans)));
     editor.set_count(count as i32);
     let rows = editor.get_rows();
     if rows.row_count() == lines.len() {
@@ -562,22 +570,26 @@ fn apply_edit(ui: &Editor, source: String) {
 
 /// Rebuilds the rows so the one holding this byte range of the body takes the caret.
 fn place_caret(ui: &Editor, from: i32, to: i32) {
-    let rows: Vec<_> = ui.get_rows().iter().collect();
+    let spans: Vec<_> = ui.get_spans().iter().collect();
     // A caret inside a hidden marker lands at the start of its text.
-    if let Some(i) = rows.iter().position(|r| to <= r.end) {
-        ui.set_caret_anchor((from - rows[i].start).max(0));
-        ui.set_caret((to - rows[i].start).max(0));
+    if let Some(i) = spans.iter().position(|s| to <= s.end) {
+        ui.set_caret_anchor((from - spans[i].start).max(0));
+        ui.set_caret((to - spans[i].start).max(0));
         ui.set_caret_row(i as i32);
     }
     // New rows create new fields, which take the caret as they appear.
-    ui.set_rows(ModelRc::new(VecModel::from(rows)));
+    ui.set_rows(ModelRc::new(VecModel::from_iter(ui.get_rows().iter())));
 }
 
 /// Applies a SPEC-EDITOR shortcut or list key to a selection in one row. Returns false for any other key.
 fn format(ui: &Editor, index: i32, from: i32, to: i32, key: &str, shift: bool) -> bool {
     use notey_core::edit::{BlockKind::*, EditCommand, Style, apply};
     let source = ui.get_body();
-    let Some(row) = ui.get_rows().row_data(index as usize) else {
+    let index = index as usize;
+    let (Some(row), Some(span)) = (
+        ui.get_rows().row_data(index),
+        ui.get_spans().row_data(index),
+    ) else {
         return false;
     };
     // Row offsets only fit the text they were built from.
@@ -585,7 +597,7 @@ fn format(ui: &Editor, index: i32, from: i32, to: i32, key: &str, shift: bool) -
         return false;
     }
     let chars = |byte: i32| source[..byte as usize].chars().count();
-    let (from, to) = (row.start + from, row.start + to);
+    let (from, to) = (span.start + from, span.start + to);
     let (start, end) = (chars(from), chars(to));
     let inline = |style| EditCommand::ToggleInline { start, end, style };
     let line = source[..to as usize].matches('\n').count();
@@ -593,8 +605,8 @@ fn format(ui: &Editor, index: i32, from: i32, to: i32, key: &str, shift: bool) -
     let key_is = |k: slint::platform::Key| slint::SharedString::from(k) == key;
     let structure = if key == "\n" {
         Some(EditCommand::NewLine { start, end })
-    } else if key_is(slint::platform::Key::Backspace) && row.start > 0 && !shift {
-        Some(if row.heading || row.marker >= 0 {
+    } else if key_is(slint::platform::Key::Backspace) && span.start > 0 && !shift {
+        Some(if row.heading || row.task {
             block(Paragraph)
         } else {
             let text = String::new();
@@ -657,7 +669,7 @@ fn format(ui: &Editor, index: i32, from: i32, to: i32, key: &str, shift: bool) -
         ("&" | "7", true) => block(NumberedList),
         ("*" | "8", true) => block(BulletList),
         // Reapplying would clear a ticked box.
-        ("(" | "9", true) if row.marker >= 0 => return true,
+        ("(" | "9", true) if row.task => return true,
         ("(" | "9", true) => block(Checklist),
         ("l", false) => EditCommand::InsertLink {
             start,
@@ -740,37 +752,19 @@ fn editor() -> Result<Editor, slint::PlatformError> {
     ui.on_edit(move |index, text, caret| {
         if let Some(ui) = weak.upgrade()
             && ui.get_body() == ui.get_rendered_source()
-            && let Some(line) = ui.get_rows().row_data(index as usize)
+            && let Some(span) = ui.get_spans().row_data(index as usize)
         {
             let mut source = ui.get_body().to_string();
-            source.replace_range(line.start as usize..line.end as usize, &text);
-            let caret = line.start + caret;
-            // A plain single-line edit cannot change Markdown structure without a marker.
-            if index == 0
-                && ui.get_rows().row_count() == 1
-                && line.marker < 0
-                && !line.heading
-                && !source.contains(['\n', '\r'])
-                && source.starts_with(char::is_alphanumeric)
-                && source.chars().count() <= 200_000
-            {
-                let mut row = line;
-                row.end = source.len() as i32;
-                row.content = source.clone().into();
-                ui.set_count(source.split_whitespace().count() as i32);
-                ui.get_rows().set_row_data(0, row);
-                ui.set_rendered_source(source.clone().into());
-                ui.set_body(source.into());
-                ui.set_edit_warning("".into());
-                return;
-            }
-            let shape = || -> Vec<_> {
-                let rows = ui.get_rows();
-                rows.iter().map(|r| (r.marker >= 0, r.heading)).collect()
-            };
-            let before = shape();
+            source.replace_range(span.start as usize..span.end as usize, &text);
+            let caret = span.start + caret;
+            let count = ui.get_rows().row_count();
             apply_edit(&ui, source);
-            if shape() != before {
+            let rows = ui.get_rows();
+            // Another block now holds the caret, or every field was rebuilt.
+            let index = index as usize;
+            let moved = rows.row_data(index).is_none_or(|r| r.content != text)
+                || ui.get_spans().row_data(index).unwrap().start != span.start;
+            if moved || rows.row_count() != count {
                 place_caret(&ui, caret, caret);
             }
         }
@@ -818,13 +812,13 @@ fn editor() -> Result<Editor, slint::PlatformError> {
         let row = ui.get_found_row();
         ui.set_found_row(-1);
         // Leaves the match selected and ready to edit.
-        let row = ui
-            .get_rows()
+        let span = ui
+            .get_spans()
             .row_data(row.max(0) as usize)
             .filter(|_| row >= 0);
         let (from, to) = (ui.get_caret_anchor(), ui.get_caret());
-        match row {
-            Some(row) => place_caret(&ui, row.start + from, row.start + to),
+        match span {
+            Some(span) => place_caret(&ui, span.start + from, span.start + to),
             None => place_caret(&ui, 0, 0),
         }
     });
@@ -970,7 +964,7 @@ fn editor_smoke() {
     ui.invoke_edit(0, "Title".into(), 5);
     assert_eq!(ui.get_body().as_str(), "# Title");
     ui.invoke_add(false);
-    assert_eq!(ui.get_rows().row_data(1).unwrap().marker, 10);
+    assert_eq!(ui.get_spans().row_data(1).unwrap().marker, 10);
     ui.invoke_edit(1, "Buy tea".into(), 7);
     assert_eq!(ui.get_body().as_str(), "# Title\n- [ ] Buy tea");
     assert!(!ui.invoke_valid_title("a".repeat(201).into()));
@@ -1339,6 +1333,18 @@ fn shortcuts_format_the_selection_and_keep_the_caret() {
     press(&[], &key(Key::Escape));
     press(&[], "b");
     assert_eq!(body(), "Éa x\n# éA\n- [ ] b");
+
+    // Typing at the end of a full block carries on in the next one.
+    let long = "a line of text\n".repeat(270);
+    start(&long);
+    assert_eq!(ui.get_rows().row_count(), 1);
+    ui.invoke_move_caret(long.len() as i32);
+    tick();
+    for c in [enter.as_str(), "x", "y"] {
+        press(&[], c);
+    }
+    assert_eq!(ui.get_rows().row_count(), 2);
+    assert_eq!(body(), format!("{long}\nxy"));
 
     let wait = || {
         for _ in 0..200 {
