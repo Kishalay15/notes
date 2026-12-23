@@ -8,6 +8,8 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.ui.graphics.SolidColor
 import androidx.core.view.WindowCompat
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.text.style.TextOverflow
@@ -256,18 +258,25 @@ private fun formatted(text:String,done:Boolean):AnnotatedString? {
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun ColumnScope.Writing(id:String,compact:Boolean) {
     val body = session.body
-    val blocks = remember(body) { editorBlocks(body) }
-    val tasks = blocks.count { it.marker >= 0 }
+    val split = remember(body) { editorBlocks(body) }
+    val tasks = split.count { it.marker >= 0 }
+    // Ends when the cursor leaves, or when anything else changes the note.
+    var held by remember { mutableStateOf<Held?>(null) }
+    val blocks = hold(split,held?.takeIf { it.body==body })
     var count by remember { mutableIntStateOf(0) }
     LaunchedEffect(body) {
         kotlinx.coroutines.delay(120)
         count=kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
-            blocks.sumOf { words.findAll(body.substring(it.start,it.end)).count() }
+            split.sumOf { words.findAll(body.substring(it.start,it.end)).count() }
         }
     }
+    // One identity per field, so the keyboard's field can become the next item and keep its connection.
+    val fields = remember { mutableListOf<Int>() }
+    while(fields.size<blocks.size) fields.add((fields.maxOrNull() ?: 0)+1)
     val saved = session.status=="Saved"
     if(!compact || !saved) Row(Modifier.fillMaxWidth().background(strip).padding(horizontal=16.dp,vertical=8.dp),
         verticalAlignment=Alignment.CenterVertically) {
@@ -287,8 +296,9 @@ private fun ColumnScope.Writing(id:String,compact:Boolean) {
                     Box { if(session.title.isEmpty()) Text("Untitled note",style=titleStyle,color=muted); field() }
                 })
             HorizontalDivider(thickness=2.dp,color=line)
-            blocks.forEachIndexed { index, block ->
+            blocks.forEachIndexed { index, block -> key(fields[index]) {
                 val requester=remember { FocusRequester() }
+                val view=remember { BringIntoViewRequester() }
                 val content=body.substring(block.start,block.end)
                 var field by remember { mutableStateOf(TextFieldValue(content)) }
                 val at=if(index!=caretBlock || caret==null) null else
@@ -309,17 +319,29 @@ private fun ColumnScope.Writing(id:String,compact:Boolean) {
                             if(next.text!=content) {
                                 val enter=enterAt(content,next.text,next.selection.end)
                                 // Fails outside a list, where Enter is an ordinary line break.
+                                // shortcut: two Enters within one frame stay plain line breaks, use TextFieldState if people hit it.
                                 val item=if(enter==null) null else runCatching {
                                     val at=(block.start+enter).toUInt()
                                     applyEditUtf16(body.replaceRange(block.start,block.end,next.text.removeRange(enter,enter+1)),"newline",at,at,"")
                                 }.getOrNull()
-                                if(item!=null) session.edit(id,item.text,TextRange(item.selStartUtf16.toInt(),item.selEndUtf16.toInt()))
-                                else session.edit(id,body.replaceRange(block.start,block.end,next.text),
-                                    TextRange(block.start+next.selection.start,block.start+next.selection.end))
+                                val text=item?.text ?: body.replaceRange(block.start,block.end,next.text)
+                                held=if(block.marker>=0) null else Held(text,block.start,block.end+text.length-body.length)
+                                // Two blocks where there was one: Enter added an item below this one.
+                                // Keyboards can report the same Enter twice before a redraw.
+                                if(text!=session.body && block.marker>=0 && item!=null && item.text.length>body.length)
+                                    fields.add(index,fields.max()+1)
+                                session.edit(id,text,if(item!=null) TextRange(item.selStartUtf16.toInt(),item.selEndUtf16.toInt())
+                                    else TextRange(block.start+next.selection.start,block.start+next.selection.end))
                             } else if(session.body==body)
                                 session.move(TextRange(block.start+next.selection.start,block.start+next.selection.end))
                         },
-                        Modifier.weight(1f).focusRequester(requester).onFocusChanged { editing=it.isFocused }
+                        Modifier.weight(1f).bringIntoViewRequester(view).focusRequester(requester).onFocusChanged {
+                            if(editing && !it.isFocused) held=null
+                            // Blocks may split as focus arrives, so record which text was meant.
+                            if(!editing && it.isFocused && at==null)
+                                session.move(TextRange(block.start+shown.selection.start,block.start+shown.selection.end))
+                            editing=it.isFocused
+                        }
                             .heightIn(min=if(blocks.size==1 && block.marker<0 && !block.heading) 160.dp else 32.dp)
                             .semantics { contentDescription=if(block.heading) "Heading" else if(block.marker>=0) "Checklist item" else "Note body" },
                         cursorBrush=SolidColor(accent),enabled=session.ready,
@@ -334,10 +356,12 @@ private fun ColumnScope.Writing(id:String,compact:Boolean) {
                 }
                 // Runs in the same frame, so a fast key can't land in the old place.
                 DisposableEffect(caret,body) {
-                    if(at!=null) requester.requestFocus()
+                    if(at!=null && !editing) requester.requestFocus()
                     onDispose {}
                 }
-            }
+                // A new item keeps the focus it had, so nothing else scrolls to it.
+                if(at!=null && block.marker>=0) LaunchedEffect(caret,body) { view.bringIntoView() }
+            } }
         }
     }
     HorizontalDivider(thickness=2.dp,color=line)

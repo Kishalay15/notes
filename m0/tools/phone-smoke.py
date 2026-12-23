@@ -26,9 +26,11 @@ def nodes():
     return nodes
 
 def find(label):
-    for item in nodes():
-        if label in (item.get("text"),item.get("content-desc")):
-            return item
+    # Slow devices can lag seconds behind what was typed.
+    for _ in range(6):
+        for item in nodes():
+            if label in (item.get("text"),item.get("content-desc")):
+                return item
     raise RuntimeError("Missing "+label)
 
 def tap(item):
@@ -40,15 +42,46 @@ def touch(label):
     print("Checking",label,flush=True)
     tap(find(label))
 
+def keys(value):
+    # Android drops keys that wait over 10 seconds, which one long burst can reach on a slow device.
+    for part in re.findall(r"(?:%s|.){1,8}",value):
+        shell(f"input text '{part}'")
+
 def type_text(value):
     time.sleep(1)
     focus()
-    shell("input text "+value)
-    time.sleep(.6)
-    focus()
+    keys(value)
+    # A slow device is still typing here, and closing the keyboard would drop the rest.
+    seen=None
+    while seen!=(seen:=[n.get("text") for n in nodes()]):
+        pass
     if "mInputShown=true" in shell("dumpsys input_method | grep mInputShown"):
         shell("input keyevent BACK")
     time.sleep(.5)
+
+def scroll_down():
+    width,height=map(int,re.findall(r"\d+",nodes()[0].get("bounds"))[-2:])
+    shell(f"input swipe {width//2} {height*6//10} {width//2} {height*3//10} 350")
+    time.sleep(1)
+
+def relaunch():
+    shell(f"am force-stop {pkg}")
+    print(shell(f"am start -W -n {pkg}/dev.notey.MainActivity"),flush=True)
+
+def rotated(action):
+    # Puts the phone's own rotation settings back, even after a failure.
+    keys=("accelerometer_rotation","user_rotation")
+    before=[shell("settings get system "+k).strip() for k in keys]
+    try:
+        for key,value in zip(keys,("0","1")):
+            shell(f"settings put system {key} {value}")
+        time.sleep(2)
+        action()
+    finally:
+        # Rotation first: a phone lying flat keeps whatever it shows when auto-rotate returns.
+        for key,value in reversed(list(zip(keys,before))):
+            shell(f"settings delete system {key}" if value=="null" else f"settings put system {key} {value}")
+            time.sleep(2)
 
 def card_action(label):
     # Never touch another note, including pre-existing test data.
@@ -94,18 +127,60 @@ find("Eggs")
 find("Tea")
 find("Saved on this device")
 # One burst, so keys arrive while lines are changing type.
-shell("input keyevent ENTER; input keyevent ENTER; "+"input keyevent ENTER; ".join(
+for _ in range(2):
+    shell("input keyevent ENTER")
+    time.sleep(1)
+shell("input keyevent ENTER; ".join(
     f"input text '{line}'; " for line in ["#%sHeading","after","-%saa","bb"]))
-find("Heading")
-find("after\n- aa\n- bb")
-focus()
+find("# Heading\nafter\n- aa\n- bb")
+print("Checking rotation",flush=True)
+rotated(lambda: type_text("b"))
+find("after\n- aa\n- bbb")
+print("Checking formatting",flush=True)
+shell("input keyevent ENTER; input keyevent ENTER")
+keys("see%s[docs](https://example.com)")
+find("after\n- aa\n- bbb\nsee [docs](https://example.com)")
+# Leaving the text shows its formatting.
+touch("Heading")
+find("after\n\u2022 aa\n\u2022 bbb\nsee docs")
+print("Checking emoji and leaving while saving",flush=True)
+time.sleep(1)
 shell(f"am force-stop {pkg}")
-print(shell(f"am start -W -n {pkg}/dev.notey.MainActivity"),flush=True)
+# adb cannot type emoji, so this adds one to the test's own note.
+vault=f"run-as {pkg} sh -c "
+name=shell(vault+f"'grep -l {token} files/vault/meta/*.json'").split()
+assert len(name)==1,name
+note="files/vault/notes/"+Path(name[0]).stem+".md"
+shell(vault+f"'printf \"\\n- [ ] \\360\\237\\232\\200 go\" >> {note}'")
+relaunch()
+scroll_down()
+# The checkbox shares this name, so pick the text field.
+find("\U0001f680 go")
+tap(next(i for i in nodes() if i.get("text")=="\U0001f680 go" and i.get("class")=="android.widget.EditText"))
+time.sleep(1)
+shell("input keyevent KEYCODE_MOVE_END; input text x; input keyevent ENTER; input text last")
+# Also proves the new item scrolled into view above the keyboard.
+find("last")
+# Leave right after a change, before the delayed save is due.
+box=next(i for i in nodes() if i.get("content-desc")=="last" and i.get("checkable")=="true")
+x,y,r,b=map(int,re.findall(r"\d+",box.get("bounds")))
+shell(f"input tap {(x+r)//2} {(y+b)//2}; input keyevent BACK; input keyevent BACK")
+time.sleep(1)
+relaunch()
 find(token)
 find("Tea")
+scroll_down()
+scroll_down()
+find("\U0001f680 gox")
+find("last")
+assert any(i.get("content-desc")=="last" and i.get("checked")=="true" for i in nodes()),"Leaving lost the last change"
 touch("All Notes")
-touch("Light")
-touch("Dark")
+# The app starts in the phone's theme, so switch to the other one and back.
+themes=["Light","Dark"]
+if not any(i.get("text")=="Light" for i in nodes()):
+    themes.reverse()
+for theme in themes:
+    touch(theme)
 touch("Backup")
 touch("Close")
 touch("Type a title or word...")
