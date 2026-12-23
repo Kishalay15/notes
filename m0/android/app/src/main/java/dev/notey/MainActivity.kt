@@ -382,7 +382,9 @@ class MainActivity : ComponentActivity() {
         val preferences = getSharedPreferences("appearance", MODE_PRIVATE)
         DraftSession.open(filesDir.resolve("vault").absolutePath,cacheDir.absolutePath)
         setContent {
-            var dark by remember { mutableStateOf(preferences.getBoolean("dark",true)) }
+            // Follows the phone until the user picks a theme.
+            var picked by remember { mutableStateOf(if("dark" in preferences) preferences.getBoolean("dark",true) else null) }
+            val dark = picked ?: isSystemInDarkTheme()
             val scheme = if(dark) night else day
             SideEffect {
                 WindowCompat.getInsetsController(window,window.decorView).apply {
@@ -396,7 +398,7 @@ class MainActivity : ComponentActivity() {
                 headlineSmall=titleStyle.copy(color=Color.Unspecified),labelLarge=label.copy(color=Color.Unspecified))) {
                 Surface(color=scheme.background,contentColor=scheme.onBackground) {
                     Notey(dark) {
-                        dark=it
+                        picked=it
                         preferences.edit().putBoolean("dark",it).apply()
                     }
                 }
