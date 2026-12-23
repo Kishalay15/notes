@@ -376,7 +376,7 @@ pub fn editor_blocks(source: String) -> Vec<EditorBlock> {
         last = pos as usize;
         offset
     };
-    notey_core::blocks(&source)
+    notey_core::blocks(&source, usize::MAX)
         .into_iter()
         .map(|b| EditorBlock {
             start: units(b.start),

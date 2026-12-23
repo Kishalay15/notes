@@ -83,9 +83,12 @@ pub struct Block {
     pub done: bool,
     pub heading: bool,
 }
-pub fn blocks(body: &str) -> Vec<Block> {
+/// Plain text longer than `limit` bytes splits at the next blank line, or any line soon after.
+pub fn blocks(body: &str, limit: usize) -> Vec<Block> {
     let mut lines: Vec<Block> = vec![];
     let mut start = 0;
+    let mut blank = false;
+    let mut code = false;
     for row in preview(body) {
         let end = start + body[start..].find('\n').unwrap_or(body.len() - start);
         let (marker, done) = row
@@ -109,6 +112,10 @@ pub fn blocks(body: &str) -> Vec<Block> {
             && let Some(prev) = lines.last_mut()
             && prev.marker < 0
             && !prev.heading
+            && (row.code && code || {
+                let size = start - prev.start as usize;
+                size < limit || !blank && size < limit.saturating_add(limit / 4)
+            })
         {
             prev.end = end as i32;
         } else {
@@ -121,6 +128,8 @@ pub fn blocks(body: &str) -> Vec<Block> {
                 ..Default::default()
             });
         }
+        blank = row.text.trim().is_empty();
+        code = row.code;
         start = end + 1;
     }
     // The caret needs a line to land on after a closing newline.
@@ -279,4 +288,18 @@ fn display_shows_the_subset_and_escapes_the_rest() {
     assert_eq!(show("[a](https://x.y)").unwrap(), "[a](<https://x.y>)");
     assert_eq!(show("[a](file:///etc)"), None);
     assert_eq!(display_markdown("a ~~b~~", true).unwrap(), "~~a b~~");
+}
+
+#[test]
+fn only_long_text_splits_and_never_inside_code() {
+    let count = |s: &str| blocks(s, 20).len();
+    let long = "0123456789\n0123456789\n\nnext\nlast";
+    assert_eq!(blocks(long, usize::MAX).len(), 1);
+    let parts: Vec<_> = blocks(long, 20)
+        .iter()
+        .map(|b| &long[b.start as usize..b.end as usize])
+        .collect();
+    assert_eq!(parts, ["0123456789\n0123456789\n", "next\nlast"]);
+    assert_eq!(count("0123456789\n0123456789\n01234\nz"), 2);
+    assert_eq!(count("```\n0123456789\n0123456789\n\n0123456789\n```"), 1);
 }
