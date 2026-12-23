@@ -275,7 +275,9 @@ fn utf16_to_char(s: &str, u16_off: u32) -> Result<usize, StorageError> {
     if u16_pos == target {
         Ok(s.chars().count())
     } else {
-        Err(storage_err(format!("UTF-16 offset {u16_off} out of bounds")))
+        Err(storage_err(format!(
+            "UTF-16 offset {u16_off} out of bounds"
+        )))
     }
 }
 
@@ -303,6 +305,10 @@ pub fn apply_edit_utf16(
             start: utf16_to_char(&source, start_utf16)?,
             end: utf16_to_char(&source, end_utf16)?,
             text: arg,
+        },
+        "newline" => EditCommand::NewLine {
+            start: utf16_to_char(&source, start_utf16)?,
+            end: utf16_to_char(&source, end_utf16)?,
         },
         "bold" | "italic" | "strike" | "code" => EditCommand::ToggleInline {
             start: utf16_to_char(&source, start_utf16)?,
@@ -387,6 +393,31 @@ pub fn editor_blocks(source: String) -> Vec<EditorBlock> {
         })
         .collect()
 }
+#[derive(uniffi::Record)]
+pub struct DisplayRun {
+    pub text: String,
+    pub bold: bool,
+    pub italic: bool,
+    pub strike: bool,
+    pub code: bool,
+    pub link: Option<String>,
+}
+
+#[uniffi::export]
+pub fn display_runs(text: String, done: bool) -> Vec<DisplayRun> {
+    notey_core::display_runs(&text, done)
+        .into_iter()
+        .map(|r| DisplayRun {
+            text: r.text,
+            bold: r.bold,
+            italic: r.italic,
+            strike: r.strike,
+            code: r.code,
+            link: r.link,
+        })
+        .collect()
+}
+
 #[uniffi::export]
 pub fn toggle_task(source: String, marker: i32) -> Option<String> {
     notey_core::toggle(&source, marker as usize)

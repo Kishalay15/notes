@@ -2,6 +2,7 @@ package dev.notey
 
 import android.os.Build
 import androidx.compose.runtime.*
+import androidx.compose.ui.text.TextRange
 import kotlinx.coroutines.*
 import uniffi.notey_ffi.LocalDraft
 import uniffi.notey_ffi.EditHistory
@@ -31,7 +32,12 @@ object DraftSession {
     var canRedo by mutableStateOf(false)
         private set
 
+    // The cursor in the whole body. Null leaves focus alone.
+    var caret by mutableStateOf<TextRange?>(null)
+        private set
+
     private fun resetHistory() {
+        caret = null
         if (::history.isInitialized) history.close()
         history = EditHistory(title, body)
         history.setCache(cachePath)
@@ -42,6 +48,7 @@ object DraftSession {
     fun step(redo: Boolean) {
         if (!ready || notes != null) return
         val revision = history.step(redo)
+        caret = if (revision.text == body) null else TextRange(changedEnd(body, revision.text))
         title = revision.title
         body = revision.text
         warning = ""
@@ -214,11 +221,14 @@ object DraftSession {
             return
         }
         warning = ""
+        caret = null
         title = text
         changed()
     }
 
-    fun edit(noteId: String, text: String) {
+    fun move(to: TextRange) { caret = to }
+
+    fun edit(noteId: String, text: String, at: TextRange? = null) {
         if (noteId != id) return
         if (!ready) return
         val size = text.codePointCount(0, text.length)
@@ -228,6 +238,7 @@ object DraftSession {
             else -> ""
         }
         if (size > 2_000_000 || text == body) return
+        caret = at
         body = text
         changed()
     }

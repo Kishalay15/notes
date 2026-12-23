@@ -73,10 +73,12 @@ fn utf16_edit_commands_round_trip_after_emoji() {
 
     let check = apply_edit_utf16(base.into(), "checklist".into(), 1, 1, "".into()).unwrap();
     assert_eq!(check.text, "📝\n- [ ] hello world");
-    assert_eq!(decode_sel(&check.text, 0, check.sel_start_utf16), check.text);
+    assert_eq!(
+        decode_sel(&check.text, 0, check.sel_start_utf16),
+        check.text
+    );
 
-    let toggled =
-        apply_edit_utf16(check.text, "toggle_checklist".into(), 1, 1, "".into()).unwrap();
+    let toggled = apply_edit_utf16(check.text, "toggle_checklist".into(), 1, 1, "".into()).unwrap();
     assert_eq!(toggled.text, "📝\n- [x] hello world");
     assert_eq!(toggled.sel_start_utf16, toggled.sel_end_utf16);
     assert_eq!(
@@ -95,8 +97,7 @@ fn utf16_edit_commands_round_trip_after_emoji() {
         "  hello world"
     );
 
-    let outdented =
-        apply_edit_utf16(indented.text, "outdent".into(), 1, 1, "".into()).unwrap();
+    let outdented = apply_edit_utf16(indented.text, "outdent".into(), 1, 1, "".into()).unwrap();
     assert_eq!(outdented.text, base);
     assert_eq!(
         decode_sel(
@@ -160,4 +161,14 @@ fn local_draft_delete_forever_empty_trash_and_export() {
 
     drop(draft);
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn enter_continues_a_checklist_after_emoji() {
+    let enter = |s: &str, at| apply_edit_utf16(s.into(), "newline".into(), at, at, "".into());
+    let next = enter("📝\n- [x] Tea", 12).unwrap();
+    assert_eq!(next.text, "📝\n- [x] Tea\n- [ ] ");
+    assert_eq!(next.sel_end_utf16, 19);
+    assert_eq!(enter("- [ ] Tea\n- [ ] ", 16).unwrap().text, "- [ ] Tea\n");
+    assert!(enter("plain", 5).is_err());
 }
