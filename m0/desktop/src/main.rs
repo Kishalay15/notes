@@ -3,57 +3,60 @@ use slint::{ComponentHandle, Model, ModelRc, VecModel};
 
 slint::slint! {
     #[edition = "1.19"]
-    import { CheckBox, ScrollView } from "std-widgets.slint";
-    import "../assets/fonts/archivo.ttf";
-    import "../assets/fonts/ptsans.ttf";
-    import "../assets/fonts/ptsans_bold.ttf";
+    import { ScrollView } from "std-widgets.slint";
+    import "../assets/fonts/pixelify.ttf";
+    import "../assets/fonts/jetbrains_mono.ttf";
     global Theme {
         in-out property <bool> dark;
-        out property <color> on-primary: dark ? #003257 : white;
-        out property <color> workspace: dark ? #111316 : #f9f9fd;
-        out property <color> paper: dark ? #1a1c1f : white;
-        out property <color> strip: dark ? #1e2023 : #f3f3f7;
-        out property <color> ink: dark ? #e2e2e6 : #1a1c1f;
-        out property <color> support: dark ? #c2c7cf : rgb(66,71,78);
-        out property <color> primary: dark ? #a0cafb : #13456f;
-        out property <color> hover: dark ? #c0dcff : #315d88;
-        out property <color> selected: dark ? #39485a : #d4e4fa;
-        out property <color> outline: dark ? #8c9199 : #72777f;
-        out property <color> line: dark ? rgb(66,71,78) : #c2c7cf;
-        out property <color> error: dark ? #ffb4ab : #ba1a1a;
-        out property <color> warning: dark ? #efbf6f : #7a4f01;
-        out property <color> success: dark ? #88d8aa : #1e6b47;
+        out property <color> on-primary: dark ? #1d2021 : #fbf1c7;
+        out property <color> workspace: dark ? #1d2021 : #fbf1c7;
+        out property <color> paper: dark ? #141617 : #f9f5d7;
+        out property <color> strip: dark ? #282828 : #f2e5bc;
+        out property <color> button: dark ? #32302f : #f9f5d7;
+        out property <color> ink: dark ? #ebdbb2 : #282828;
+        out property <color> support: dark ? #d5c4a1 : #504945;
+        out property <color> primary: dark ? #fabd2f : #af3a03;
+        out property <color> hover: dark ? #d79921 : #b57614;
+        out property <color> selected: dark ? #3c3836 : #ebdbb2;
+        out property <color> on-selected: dark ? #fabd2f : #282828;
+        out property <color> outline: dark ? #928374 : #7c6f64;
+        out property <color> line: dark ? #504945 : #bdae93;
+        out property <color> error: dark ? #fb4934 : #9d0006;
+        out property <color> error-container: dark ? #3c1f1e : #f4d6cc;
+        out property <color> success: dark ? #83a598 : #427b58;
     }
-    component ThemeSwitch inherits Rectangle {
-        width: 156px; height: 48px;
-        callback toggle();
-        accessible-role: switch;
-        accessible-label: "Dark mode";
+    component Label inherits Text {
+        color: Theme.ink; font-family: "Pixelify Sans"; font-size: 16px; font-weight: 600; vertical-alignment: center;
+    }
+    component TaskBox inherits Rectangle {
+        in property <bool> checked;
+        in property <bool> enabled;
+        in property <string> label;
+        callback toggled();
+        width: 24px; height: 24px;
+        accessible-role: checkbox;
+        accessible-label: label;
         accessible-checkable: true;
-        accessible-checked: Theme.dark;
-        accessible-action-default => { root.toggle(); }
-        border-radius: 8px;
-        border-width: keys.has-focus ? 2px : 1px;
+        accessible-checked: checked;
+        accessible-enabled: enabled;
+        accessible-action-default => { if root.enabled { root.toggled(); } }
+        border-radius: 2px; border-width: 2px;
         border-color: keys.has-focus ? Theme.primary : Theme.outline;
-        background: hit.has-hover ? Theme.strip : Theme.paper;
+        background: Theme.strip;
         forward-focus: keys;
         keys := FocusScope {
-            key-pressed(event) => {
-                if event.text == Key.Return || event.text == " " { root.toggle(); return accept; }
+            enabled: root.enabled;
+            key-pressed(e) => {
+                if e.text == Key.Return || e.text == " " { root.toggled(); return accept; }
                 return reject;
             }
         }
-        HorizontalLayout {
-            padding-left: 12px; padding-right: 12px; spacing: 8px;
-            Text { text: "Dark mode"; color: Theme.ink; font-weight: 700; vertical-alignment: center; }
-            Rectangle {
-                width: 40px; height: 24px; y: (parent.height - self.height) / 2; border-radius: 12px;
-                background: Theme.dark ? Theme.primary : Theme.support;
-                Rectangle { x: Theme.dark ? 19px : 3px; y: 3px; width: 18px; height: 18px;
-                    border-radius: 9px; background: Theme.on-primary; }
-            }
+        if checked: Path {
+            width: 16px; height: 12px; x: 4px; y: 6px; viewbox-width: 14; viewbox-height: 10;
+            commands: "M 1 5 L 5 9 L 13 1"; stroke: Theme.ink; stroke-width: 3px;
         }
-        hit := TouchArea { clicked => { root.toggle(); } }
+        // Reaches past the 24px box to keep a 44px target.
+        TouchArea { x: -10px; y: -10px; width: 44px; height: 44px; enabled: root.enabled; clicked => { root.toggled(); } }
     }
     component EntryField inherits Rectangle {
         in-out property <string> text;
@@ -62,11 +65,10 @@ slint::slint! {
         in property <bool> enabled: true;
         callback edited(string);
         height: 48px; horizontal-stretch: 1;
-        background: Theme.paper; border-radius: 8px;
-        border-width: input.has-focus ? 2px : 1px;
+        background: Theme.paper; border-radius: 4px; border-width: 2px;
         border-color: input.has-focus ? Theme.primary : Theme.outline;
         forward-focus: input;
-        if search: Image { x: 12px; width: 24px; source: @image-url("../assets/icons/icon_search.svg"); colorize: Theme.primary; image-fit: contain; }
+        if search: Image { x: 12px; width: 24px; source: @image-url("../assets/icons/icon_search.svg"); colorize: Theme.support; image-fit: contain; }
         if text == "": Text { x: input.x; width: input.width; text: root.hint; overflow: elide; color: Theme.support; vertical-alignment: center; }
         input := TextInput {
             x: root.search ? 48px : 12px; width: parent.width - self.x - 12px; height: parent.height;
@@ -95,15 +97,15 @@ slint::slint! {
             }
         }
         height: 44px;
-        border-radius: 8px;
-        border-width: keys.has-focus || selected ? 2px : 1px;
-        border-color: !enabled ? Theme.line : keys.has-focus || selected || primary ? Theme.primary : Theme.outline;
-        background: !enabled ? Theme.strip : primary ? (hit.has-hover ? Theme.hover : Theme.primary) : selected || hit.has-hover ? Theme.selected : Theme.paper;
-        property <color> ink: !enabled ? Theme.support : primary ? Theme.on-primary : danger ? Theme.error : Theme.primary;
+        border-radius: 4px;
+        border-width: 2px;
+        border-color: !enabled ? Theme.line : primary && keys.has-focus ? Theme.ink : keys.has-focus || selected || primary ? Theme.primary : Theme.outline;
+        background: !enabled ? Theme.button : primary ? (hit.has-hover ? Theme.hover : Theme.primary) : danger ? (hit.has-hover ? Theme.error-container : Theme.paper) : selected || hit.has-hover ? Theme.selected : Theme.button;
+        property <color> ink: !enabled ? Theme.support : primary ? Theme.on-primary : danger ? Theme.error : selected ? Theme.on-selected : Theme.ink;
         HorizontalLayout {
-            padding-left: 14px; padding-right: 14px; spacing: 8px;
+            padding-left: 16px; padding-right: 16px; spacing: 8px;
             Image { source: root.glyph; width: 20px; colorize: root.ink; image-fit: contain; }
-            Text { text: root.label; color: root.ink; font-weight: 700; vertical-alignment: center; }
+            Label { text: root.label; color: root.ink; }
         }
         hit := TouchArea { enabled: root.enabled; clicked => { root.clicked(); } }
     }
@@ -166,25 +168,27 @@ slint::slint! {
         callback edit(int,string);
         callback add(bool);
         in property <string> modified;
-        default-font-family: "PT Sans";
+        default-font-family: "JetBrains Mono";
         default-font-size: 16px;
         icon: @image-url("../assets/logo.png");
         VerticalLayout {
             x: 0px; y: 0px; width: root.width; height: root.height;
             spacing: 16px; padding-bottom: 16px;
             Rectangle {
-                height: 61px; background: Theme.paper;
-                Rectangle { y: 60px; height: 1px; background: Theme.line; }
+                height: 62px; background: Theme.paper;
+                Rectangle { y: 60px; height: 2px; background: Theme.line; }
                 HorizontalLayout {
                     width: min(parent.width - 48px,1024px); x: (parent.width - self.width)/2;
-                    padding-top: 8px; padding-bottom: 9px; spacing: 8px;
+                    padding-top: 8px; padding-bottom: 10px; spacing: 8px;
                     Image { source: @image-url("../assets/logo.png"); width: 32px; image-fit: contain; }
-                    Text { color: Theme.ink; text: "Notey"; font-family: "Archivo"; font-size: 22px; font-weight: 600; vertical-alignment: center; }
+                    if root.width >= 800px: Label { text: "Notey_"; color: Theme.primary; font-size: 24px; }
                     Action { label: "All Notes"; glyph: @image-url("../assets/icons/icon_all_notes.svg"); selected: root.listing && !root.in-trash;
                         enabled: !root.busy; clicked => { root.navigate("list"); } }
                     Action { label: "Trash"; glyph: @image-url("../assets/icons/icon_trash.svg"); selected: root.listing && root.in-trash;
                         enabled: !root.busy; clicked => { root.navigate("trash"); } }
                     Rectangle { horizontal-stretch: 1; }
+                    Action { label: Theme.dark ? "Light Mode" : "Dark Mode"; glyph: @image-url("../assets/icons/icon_theme.svg");
+                        clicked => { root.toggle-theme(); } }
                     Action { label: "New Note"; glyph: @image-url("../assets/icons/icon_new_note.svg"); primary: true; enabled: !root.busy;
                         clicked => { root.navigate(""); } }
                 }
@@ -192,8 +196,8 @@ slint::slint! {
             VerticalLayout {
                 width: min(root.width - 48px,768px); x: (root.width - self.width)/2;
                 spacing: 16px;
-                if root.edit-warning != "": Text { text: root.edit-warning; color: Theme.warning; }
-                if root.theme-error != "": Text { text: root.theme-error; color: Theme.warning; wrap: word-wrap; }
+                if root.edit-warning != "": Text { text: root.edit-warning; color: Theme.primary; }
+                if root.theme-error != "": Text { text: root.theme-error; color: Theme.primary; wrap: word-wrap; }
                 if root.notice != "": Action {
                     label: root.details ? "Hide details" : "Vault notices (" + root.notices + ") · View details";
                     glyph: @image-url("../assets/icons/icon_info.svg");
@@ -201,11 +205,11 @@ slint::slint! {
                 }
                 if root.notice != "" && root.details: ScrollView {
                     height: 96px; content-width: self.visible-width;
-                    Text { text: root.notice; wrap: word-wrap; color: Theme.warning; }
+                    Text { text: root.notice; wrap: word-wrap; color: Theme.primary; }
                 }
                 if !root.listing: Rectangle {
-                    background: Theme.strip; border-radius: 8px; height: 60px;
-                    HorizontalLayout { padding: 8px; spacing: 8px;
+                    background: Theme.strip; border-radius: 4px; border-width: 2px; border-color: Theme.line; height: 64px;
+                    HorizontalLayout { padding: 10px; spacing: 8px;
                         Action { label: "Add Checklist Item"; glyph: @image-url("../assets/icons/icon_checklist.svg"); enabled: !root.busy; clicked => { root.add(false); } }
                         Action { label: "Add Heading"; glyph: @image-url("../assets/icons/icon_heading.svg"); enabled: !root.busy; clicked => { root.add(true); } }
                         Rectangle { horizontal-stretch: 1; }
@@ -214,11 +218,12 @@ slint::slint! {
                     }
                 }
                 if root.listing: HorizontalLayout {
+                    spacing: 16px;
                     VerticalLayout {
-                        Text { color: Theme.ink; text: root.in-trash ? "Trash" : "All Notes"; font-family: "Archivo"; font-size: 28px; font-weight: 600; }
-                        Text { text: root.in-trash ? "Restore any note below to put it back in All Notes." : "Click any note below to open and edit it."; color: Theme.support; }
+                        horizontal-stretch: 1;
+                        Label { color: Theme.primary; text: root.in-trash ? "Trash" : "All Notes"; font-size: 30px; }
+                        Text { text: root.in-trash ? ">_ Restore any note below to put it back in All Notes." : ">_ Click any note below to open and edit it."; color: Theme.support; wrap: word-wrap; }
                     }
-                    Rectangle { horizontal-stretch: 1; }
                     if !root.in-trash: Action { label: "Import or Save Backup"; glyph: @image-url("../assets/icons/icon_backup.svg"); clicked => { root.files = !root.files; } }
                     if root.in-trash && root.notes.length > 0: Action { label: "Empty Trash"; glyph: @image-url("../assets/icons/icon_trash.svg");
                         danger: true; enabled: !root.busy; clicked => { root.confirm-delete-id = ""; root.confirm-empty = true; } }
@@ -241,14 +246,14 @@ slint::slint! {
             }
 
                 if root.listing && root.in-trash: Rectangle {
-                    background: Theme.strip; border-radius: 8px; border-width: 1px; border-color: Theme.line;
+                    background: Theme.strip; border-radius: 4px; border-width: 2px; border-color: Theme.line;
                     HorizontalLayout { padding: 16px; spacing: 8px;
                         Image { source: @image-url("../assets/icons/icon_info.svg"); colorize: Theme.primary; width: 24px; image-fit: contain; }
                         Text { color: Theme.ink; text: "Notes in Trash are kept on this device for 30 days before being permanently removed."; wrap: word-wrap; }
                     }
                 }
                 if root.listing && root.in-trash && (root.confirm-empty || root.confirm-delete-id != ""): Rectangle {
-                    background: Theme.paper; border-radius: 8px; border-width: 1px; border-color: Theme.error;
+                    background: Theme.paper; border-radius: 4px; border-width: 2px; border-color: Theme.error;
                     HorizontalLayout { padding: 16px; spacing: 8px;
                         Text {
                             horizontal-stretch: 1; vertical-alignment: center; wrap: word-wrap; color: Theme.ink;
@@ -271,44 +276,40 @@ slint::slint! {
                 }
                 if root.listing && !root.in-trash: VerticalLayout {
                     height: 80px; spacing: 8px;
-                    Text { color: Theme.ink; text: "Search your notes"; font-weight: 700; }
-                    HorizontalLayout {
-                        spacing: 8px;
-                        EntryField { search: true; hint: "Type a title or word to find a note...";
-                            text <=> root.query; enabled: !root.busy || root.searching;
-                            edited(t) => { root.navigate("search:" + t); } }
-                        ThemeSwitch { toggle => { root.toggle-theme(); } }
-                    }
+                    Label { text: "Search your notes"; }
+                    EntryField { search: true; hint: "Type a title or word to find a note...";
+                        text <=> root.query; enabled: !root.busy || root.searching;
+                        edited(t) => { root.navigate("search:" + t); } }
                 }
                 if root.listing && root.notes.length == 0: Text { height: 32px; color: Theme.ink;
                     text: root.in-trash ? "Trash is empty." : "No notes match your search.";
                 }
                 if root.listing: ScrollView {
                     content-width: self.visible-width; vertical-stretch: 1;
-                    VerticalLayout { spacing: 12px; alignment: start;
+                    VerticalLayout { spacing: 16px; alignment: start;
                         for note in root.notes: Rectangle {
-                            border-width: 1px; border-color: Theme.line; border-radius: 12px; height: 112px;
-                            background: open.has-hover ? Theme.strip : Theme.paper;
+                            border-width: 2px; border-color: open.has-hover ? Theme.primary : Theme.line; border-radius: 4px; height: 118px;
+                            background: Theme.paper;
                             HorizontalLayout { padding: 16px; spacing: 16px;
                                 Rectangle {
                                     horizontal-stretch: 1;
                                     VerticalLayout { spacing: 8px;
                                         HorizontalLayout { spacing: 8px;
-                                            Text { color: Theme.ink; text: note.heading == "" ? "Untitled note" : note.heading; overflow: elide; horizontal-stretch: 1; font-family: "Archivo"; font-size: 18px; font-weight: 600; }
-                                            Text { text: note.date; color: Theme.support; font-size: 14px; }
+                                            Label { text: note.heading == "" ? "Untitled note" : note.heading; overflow: elide; horizontal-stretch: 1; font-size: 20px; }
+                                            Text { text: note.date; color: Theme.support; font-size: 14px; vertical-alignment: center; }
                                         }
-                                        Text { text: note.excerpt; wrap: word-wrap; overflow: elide; height: 46px; color: Theme.support; }
+                                        Text { text: note.excerpt; wrap: word-wrap; overflow: elide; height: 50px; color: Theme.support; }
                                     }
                                     open := TouchArea { enabled: !root.busy && !root.in-trash; clicked => { root.navigate(note.id); } }
                                 }
-                                Action { label: root.in-trash ? "Restore Note" : "Move to Trash";
+                                VerticalLayout { alignment: center; Action { label: root.in-trash ? "Restore Note" : "Move to Trash";
                                     glyph: root.in-trash ? @image-url("../assets/icons/icon_restore_note.svg") : @image-url("../assets/icons/icon_trash.svg");
-                                    primary: root.in-trash; danger: !root.in-trash; enabled: !root.busy;
-                                    clicked => { root.navigate((root.in-trash ? "restore:" : "move:") + note.id); } }
-                                if root.in-trash: Action { label: "Delete forever";
+                                    primary: root.in-trash; enabled: !root.busy;
+                                    clicked => { root.navigate((root.in-trash ? "restore:" : "move:") + note.id); } } }
+                                if root.in-trash: VerticalLayout { alignment: center; Action { label: "Delete forever";
                                     glyph: @image-url("../assets/icons/icon_trash.svg");
                                     danger: true; enabled: !root.busy;
-                                    clicked => { root.confirm-empty = false; root.confirm-delete-id = note.id; } }
+                                    clicked => { root.confirm-empty = false; root.confirm-delete-id = note.id; } } }
                             }
                         }
                     }
@@ -316,33 +317,34 @@ slint::slint! {
                 if !root.listing: ScrollView {
                     content-width: self.visible-width; vertical-stretch: 1;
                     Rectangle {
-                        min-height: 560px; background: Theme.paper; border-radius: 12px; border-width: 1px; border-color: Theme.line;
+                        min-height: 560px; background: Theme.paper; border-radius: 4px; border-width: 2px; border-color: Theme.line;
                         VerticalLayout { padding: 32px; spacing: 16px; alignment: start;
                             FocusScope {
                                 height: 36px;
                                 key-pressed(e) => { root.history-key(e) }
-                                if root.heading == "": Text { width: parent.width; horizontal-alignment: left; text: "Untitled note"; color: Theme.support; font-family: "Archivo"; font-size: 28px; }
-                                TextInput { width: parent.width; height: parent.height; color: Theme.ink; text: root.heading; edited => { if root.valid-title(self.text) {root.heading=self.text;} else {self.text=root.heading;} } single-line: true; enabled: !root.busy;
-                                    accessible-label: "Note title"; font-size: 28px; font-family: "Archivo"; font-weight: 600; }
+                                if root.heading == "": Text { width: parent.width; horizontal-alignment: left; text: "Untitled note"; color: Theme.support; font-family: "Pixelify Sans"; font-weight: 600; font-size: 30px; }
+                                TextInput { width: parent.width; height: parent.height; color: Theme.primary; text: root.heading; edited => { if root.valid-title(self.text) {root.heading=self.text;} else {self.text=root.heading;} } single-line: true; enabled: !root.busy;
+                                    accessible-label: "Note title"; font-size: 30px; font-family: "Pixelify Sans"; font-weight: 600; }
                             }
-                            Text { text: root.modified; color: Theme.support; font-size: 14px; }
-                            Rectangle { height: 1px; background: Theme.line; }
+                            Text { text: ">_ " + root.modified; color: Theme.support; font-size: 14px; }
+                            Rectangle { height: 2px; background: Theme.line; }
                             for row[i] in root.rows: HorizontalLayout {
-                                spacing: 8px;
-                                if row.marker >= 0: CheckBox { checked: row.done; enabled: !root.busy; toggled => { root.toggle(row.marker); } }
+                                spacing: 16px;
+                                if row.marker >= 0: VerticalLayout { alignment: start; TaskBox { checked: row.done; label: row.content; enabled: !root.busy; toggled => { root.toggle(row.marker); } } }
                                 FocusScope {
                                     horizontal-stretch: 1; min-height: max(root.rows.length == 1 && row.marker < 0 && !row.heading ? 360px : 32px,field.preferred-height);
                                     key-pressed(e) => { root.history-key(e) }
                                     if row.done && !field.has-focus: StyledText {
-                                        text: row.struck; default-font-size: 18px; default-color: Theme.support;
-                                        width: parent.width;
+                                        text: row.struck; default-font-size: 17px; default-color: Theme.support;
+                                        width: parent.width; y: 0px;
                                     }
                                     field := TextInput {
                                         width: parent.width; height: parent.height; text: row.content; wrap: word-wrap; single-line: false; enabled: !root.busy;
                                         vertical-alignment: top;
-                                        color: row.done && !self.has-focus ? transparent : row.done ? Theme.support : Theme.ink;
-                                        font-size: row.heading ? 22px : 18px;
-                                        font-family: row.heading ? "Archivo" : "PT Sans";
+                                        color: row.done && !self.has-focus ? transparent : row.done ? Theme.support : row.heading ? Theme.success : Theme.ink;
+                                        font-size: row.heading ? 20px : 17px;
+                                        font-family: row.heading ? "Pixelify Sans" : "JetBrains Mono";
+                                        font-weight: row.heading ? 600 : 400;
                                         edited => { root.edit(i,self.text); }
                                         changed has-focus => { if !self.has-focus { root.flush-soon(); } }
                                     }
@@ -351,18 +353,18 @@ slint::slint! {
                         }
                     }
                 }
-                if root.listing: Rectangle { height: 1px; background: Theme.line; }
+                if root.listing: Rectangle { height: 2px; background: Theme.line; }
                 HorizontalLayout { spacing: 8px;
                     if root.listing: Action { label: "Back to Current Note"; glyph: @image-url("../assets/icons/icon_back.svg"); enabled: !root.busy; clicked => { root.navigate(root.note-id); } }
                     if !root.listing: Action { label: "Undo"; glyph: @image-url("../assets/icons/icon_undo.svg"); enabled: root.can-undo && !root.busy; clicked => { root.history-step(false); } }
                     if !root.listing: Action { label: "Redo"; glyph: @image-url("../assets/icons/icon_redo.svg"); enabled: root.can-redo && !root.busy; clicked => { root.history-step(true); } }
                     Rectangle { horizontal-stretch: 1; }
                     if root.status == "Saved on this device": Image { source: @image-url("../assets/icons/icon_saved.svg"); width: 20px; image-fit: contain; colorize: Theme.success; }
-                    Text { text: root.listing && !root.in-trash && root.status == "Saved on this device" ?
+                    Label { text: root.listing && !root.in-trash && root.status == "Saved on this device" ?
                         (root.query != "" ? root.notes.length + (root.notes.length == 1 ? " matching note" : " matching notes") :
                         root.notes.length + (root.notes.length == 1 ? " note" : " notes") + " saved on this device") : root.status;
-                        color: root.status == "Saved on this device" ? Theme.success : Theme.support; vertical-alignment: center; wrap: word-wrap; }
-                    if !root.listing: Text { color: Theme.ink; text: root.count + (root.count == 1 ? " word" : " words"); vertical-alignment: center; }
+                        color: root.status == "Saved on this device" ? Theme.success : Theme.support; wrap: word-wrap; }
+                    if !root.listing: Text { color: Theme.support; font-size: 14px; text: root.count + (root.count == 1 ? " word" : " words"); vertical-alignment: center; }
                 }
             }
         }
@@ -518,7 +520,7 @@ fn configure_theme(ui: &Editor, directory: std::path::PathBuf) {
     let path = directory.join("appearance");
     match std::fs::read_to_string(&path) {
         Ok(value) => ui.set_dark(value.trim() == "dark"),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => ui.set_dark(false),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => ui.set_dark(true),
         Err(_) => ui.set_theme_error("Could not read the appearance setting.".into()),
     }
     let weak = ui.as_weak();
@@ -754,7 +756,7 @@ fn switch_before_debounce_and_recover_failed_switch() {
 fn theme_survives_reopening_and_leaves_source_intact() {
     i_slint_backend_testing::init_no_event_loop();
     let settings = tempfile::tempdir().unwrap();
-    for expected in [false, true, false] {
+    for expected in [true, false, true] {
         let ui = editor().unwrap();
         configure_theme(&ui, settings.path().into());
         assert_eq!(ui.get_dark(), expected);

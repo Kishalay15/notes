@@ -10,7 +10,7 @@ Offline-first native notes app for Linux, Windows, macOS, and Android, built aro
 | `m0/ffi/` | UniFFI bridge exposing core APIs and UTF-16 edit commands to Android |
 | `m0/desktop/` | Slint desktop app (Linux/Windows/macOS) |
 | `m0/android/` | Kotlin + Jetpack Compose Android app (`arm64-v8a`, `x86_64`) |
-| `m0/assets/` | Bundled fonts (Archivo, PT Sans) and SVG icons |
+| `m0/assets/` | Bundled fonts (Pixelify Sans, JetBrains Mono), logo and SVG icons |
 | `m0/tools/` | Helper scripts (`android-core.sh`, `BridgeSmoke.kt`, `phone-smoke.py`) |
 | `legacy-web/` | Previous React/Vite web app (kept for migration until retired) |
 

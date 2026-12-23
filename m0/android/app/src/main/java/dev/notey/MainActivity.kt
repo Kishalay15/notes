@@ -4,7 +4,6 @@ import uniffi.notey_ffi.toggleTask
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.selection.toggleable
 import androidx.compose.ui.graphics.SolidColor
 import androidx.core.view.WindowCompat
 import androidx.compose.foundation.rememberScrollState
@@ -40,48 +39,54 @@ import java.time.*
 import java.time.format.DateTimeFormatter
 
 private val day = lightColorScheme(
-    primary=Color(0xff13456f), onPrimary=Color.White,
-    secondaryContainer=Color(0xffd4e4fa), onSecondaryContainer=Color(0xff13456f),
-    background=Color(0xfff9f9fd), onBackground=Color(0xff1a1c1f),
-    surface=Color.White, surfaceContainerLow=Color(0xfff3f3f7), onSurface=Color(0xff1a1c1f),
-    onSurfaceVariant=Color(0xff42474e), outline=Color(0xff72777f),
-    outlineVariant=Color(0xffc2c7cf), error=Color(0xffba1a1a)
+    primary=Color(0xffaf3a03), onPrimary=Color(0xfffbf1c7), secondary=Color(0xff427b58),
+    secondaryContainer=Color(0xffebdbb2), onSecondaryContainer=Color(0xff282828),
+    background=Color(0xfffbf1c7), onBackground=Color(0xff282828),
+    surface=Color(0xfff9f5d7), surfaceContainerLow=Color(0xfff2e5bc), onSurface=Color(0xff282828),
+    onSurfaceVariant=Color(0xff504945), outline=Color(0xff7c6f64),
+    outlineVariant=Color(0xffbdae93), error=Color(0xff9d0006)
 )
 private val night = darkColorScheme(
-    primary=Color(0xffa0cafb), onPrimary=Color(0xff003257),
-    secondaryContainer=Color(0xff39485a), onSecondaryContainer=Color(0xffe9f1ff),
-    background=Color(0xff111316), onBackground=Color(0xffe2e2e6),
-    surface=Color(0xff1a1c1f), surfaceContainerLow=Color(0xff1e2023), onSurface=Color(0xffe2e2e6),
-    onSurfaceVariant=Color(0xffc2c7cf), outline=Color(0xff8c9199),
-    outlineVariant=Color(0xff42474e), error=Color(0xffffb4ab)
+    primary=Color(0xfffabd2f), onPrimary=Color(0xff1d2021), secondary=Color(0xff83a598),
+    secondaryContainer=Color(0xff3c3836), onSecondaryContainer=Color(0xfffabd2f),
+    background=Color(0xff1d2021), onBackground=Color(0xffebdbb2),
+    surface=Color(0xff141617), surfaceContainerLow=Color(0xff282828), onSurface=Color(0xffebdbb2),
+    onSurfaceVariant=Color(0xffd5c4a1), outline=Color(0xff928374),
+    outlineVariant=Color(0xff504945), error=Color(0xfffb4934)
 )
 private val palette @Composable get() = MaterialTheme.colorScheme
-private val blue @Composable get() = palette.primary
+private val green @Composable get() = palette.secondary
+private val accent @Composable get() = palette.primary
 private val ink @Composable get() = palette.onSurface
 private val muted @Composable get() = palette.onSurfaceVariant
 private val line @Composable get() = palette.outlineVariant
 private val strip @Composable get() = palette.surfaceContainerLow
 private val paper @Composable get() = palette.surface
 private val red @Composable get() = palette.error
-private val sans = FontFamily(Font(R.font.ptsans), Font(R.font.ptsans_bold, FontWeight.Bold))
-private val reading @Composable get() = TextStyle(color=ink,fontFamily=sans,fontSize=18.sp,lineHeight=29.sp)
-private val titleStyle @Composable get() = TextStyle(color=ink,fontFamily=FontFamily(Font(R.font.archivo)),
-    fontSize=24.sp,lineHeight=32.sp,letterSpacing=(-0.1).sp)
+private val pixel = FontFamily(Font(R.font.pixelify, FontWeight.SemiBold))
+private val mono = FontFamily(Font(R.font.jetbrains_mono))
+private val frame = RoundedCornerShape(4.dp)
+private val reading @Composable get() = TextStyle(color=ink,fontFamily=mono,fontSize=17.sp,lineHeight=28.sp)
+private val titleStyle @Composable get() = TextStyle(color=accent,fontFamily=pixel,fontWeight=FontWeight.SemiBold,
+    fontSize=26.sp,lineHeight=34.sp)
+private val label @Composable get() = titleStyle.copy(color=ink,fontSize=16.sp,lineHeight=20.sp)
 private val caption @Composable get() = reading.copy(fontSize=14.sp,lineHeight=20.sp,color=muted)
 private val session get() = DraftSession
 
 @Composable
-private fun Action(label:String, icon:Int, modifier:Modifier=Modifier, fill:Color=paper,
-                   tint:Color=blue, enabled:Boolean=true, action:()->Unit) {
+private fun Action(label:String, icon:Int, modifier:Modifier=Modifier, fill:Color=strip,
+                   tint:Color=ink, enabled:Boolean=true, action:()->Unit) {
     val active = enabled && session.ready
     Surface(onClick=action, enabled=active, modifier=modifier.heightIn(min=48.dp),
-        color=if(active) fill else strip, shape=RoundedCornerShape(8.dp),
-        border=BorderStroke(1.dp,if(!active) line else if(fill==paper) palette.outline else if(fill==palette.secondaryContainer) blue else fill),
-        contentColor=if(!active) muted else if(fill==blue) palette.onPrimary else tint) {
+        color=if(active) fill else strip, shape=frame,
+        border=BorderStroke(2.dp,if(!active || fill==paper) line else if(fill==strip) palette.outline else accent),
+        contentColor=if(!active) muted else if(fill==accent) palette.onPrimary else tint) {
         Row(Modifier.padding(horizontal=8.dp,vertical=4.dp),Arrangement.Center,Alignment.CenterVertically) {
             Icon(painterResource(icon),null,Modifier.size(20.dp))
-            Spacer(Modifier.width(4.dp))
-            Text(label, color=LocalContentColor.current, fontSize=if(fill==blue) 16.sp else 15.sp,fontWeight=FontWeight.Bold)
+            if(label.isNotEmpty()) {
+                Spacer(Modifier.width(4.dp))
+                Text(label, style=dev.notey.label, color=LocalContentColor.current, maxLines=1)
+            }
         }
     }
 }
@@ -106,15 +111,20 @@ private fun Notey(dark:Boolean, changeTheme:(Boolean)->Unit) {
         if(!compact) Row(Modifier.fillMaxWidth().background(paper).padding(horizontal=16.dp,vertical=8.dp),
             Arrangement.SpaceBetween,Alignment.CenterVertically) {
             if(notes==null || trash) Action("All Notes",R.drawable.icon_back) { session.navigate(true) }
-            else Row(verticalAlignment=Alignment.CenterVertically) {
+            else Row(Modifier.weight(1f),verticalAlignment=Alignment.CenterVertically) {
                 Image(painterResource(R.drawable.logo),null,Modifier.size(28.dp))
                 Spacer(Modifier.width(8.dp))
-                Text("All Notes",style=titleStyle)
+                Text("All Notes",style=titleStyle,maxLines=1,overflow=TextOverflow.Ellipsis)
             }
             if(trash) Text("Trash",style=titleStyle)
-            Action(if(trash) "New" else "New Note",R.drawable.icon_new_note,fill=blue) { session.navigate(false) }
+            Row(horizontalArrangement=Arrangement.spacedBy(4.dp)) {
+                val other = if(dark) "Light" else "Dark"
+                Action(if(trash) "" else other,R.drawable.icon_theme,
+                    Modifier.semantics { contentDescription="$other mode" }) { changeTheme(!dark) }
+                Action(if(trash) "New" else "New Note",R.drawable.icon_new_note,fill=accent) { session.navigate(false) }
+            }
         }
-        HorizontalDivider(color=line)
+        HorizontalDivider(thickness=2.dp,color=line)
         if(session.notice.isNotEmpty()) RecoveryNotice(session.notice)
         if(notes==null) key(id) { Writing(id,compact) }
         else {
@@ -122,38 +132,32 @@ private fun Notey(dark:Boolean, changeTheme:(Boolean)->Unit) {
             LazyColumn(contentPadding=PaddingValues(16.dp), verticalArrangement=Arrangement.spacedBy(16.dp)) {
                 if(trash) item {
                     Column(verticalArrangement=Arrangement.spacedBy(8.dp)) {
-                        Row(Modifier.background(strip).padding(8.dp), horizontalArrangement=Arrangement.spacedBy(8.dp)) {
-                            Icon(painterResource(R.drawable.icon_info),null,Modifier.size(24.dp),tint=blue)
+                        Row(Modifier.fillMaxWidth().background(strip,frame).border(2.dp,line,frame).padding(16.dp), horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+                            Icon(painterResource(R.drawable.icon_info),null,Modifier.size(24.dp),tint=accent)
                             Text("Notes in Trash are kept for 30 days before being permanently removed.")
                         }
-                        if(notes.isNotEmpty()) Action("Empty Trash",R.drawable.icon_trash,Modifier.fillMaxWidth(),tint=red) {
+                        if(notes.isNotEmpty()) Action("Empty Trash",R.drawable.icon_trash,Modifier.fillMaxWidth(),fill=paper,tint=red) {
                             confirmEmpty = true
                         }
                     }
                 } else item {
-                    Text("Search your notes",fontWeight=FontWeight.Bold)
-                    Spacer(Modifier.height(8.dp))
-                    OutlinedTextField(session.query,session::search,Modifier.fillMaxWidth().background(paper),
-                        shape=RoundedCornerShape(8.dp),enabled=session.ready,singleLine=true,
+                    Text("Search your notes",style=label)
+                    Spacer(Modifier.height(4.dp))
+                    OutlinedTextField(session.query,session::search,Modifier.fillMaxWidth(),
+                        shape=frame,colors=OutlinedTextFieldDefaults.colors(focusedContainerColor=paper,unfocusedContainerColor=paper),enabled=session.ready,singleLine=true,
                         leadingIcon={ Icon(painterResource(R.drawable.icon_search),null,Modifier.size(24.dp)) },
                         placeholder={ Text("Type a title or word...") })
                     Spacer(Modifier.height(16.dp))
                     LibraryActions()
-                    Row(Modifier.fillMaxWidth().padding(top=8.dp).heightIn(min=48.dp)
-                        .toggleable(value=dark,role=Role.Switch,onValueChange=changeTheme),
-                        Arrangement.SpaceBetween,Alignment.CenterVertically) {
-                        Text("Dark mode",color=ink,fontWeight=FontWeight.Bold)
-                        Switch(checked=dark,onCheckedChange=null)
-                    }
                 }
                 if(notes.isEmpty()) item { Text(if(trash) "Trash is empty." else "No notes match your search.") }
                 items(notes,key={it.id}) { note ->
-                    Surface(shape=RoundedCornerShape(12.dp),border=BorderStroke(1.dp,line),color=paper) {
+                    Surface(shape=frame,border=BorderStroke(2.dp,line),color=paper) {
                         Column(Modifier.fillMaxWidth().padding(16.dp),Arrangement.spacedBy(if(trash) 16.dp else 8.dp)) {
                             Column(Modifier.fillMaxWidth().clickable(enabled=session.ready && !trash,onClickLabel="Open note") {
                                 session.navigate(false,note.id)
-                            },Arrangement.spacedBy(8.dp)) {
-                                Text(note.title.ifBlank{"Untitled note"},style=titleStyle.copy(fontSize=18.sp,lineHeight=26.sp),
+                            },Arrangement.spacedBy(4.dp)) {
+                                Text(note.title.ifBlank{"Untitled note"},style=titleStyle.copy(color=ink,fontSize=20.sp,lineHeight=28.sp),
                                     maxLines=1,overflow=TextOverflow.Ellipsis)
                                 Text(note.excerpt.ifBlank{"Empty note"},maxLines=2,overflow=TextOverflow.Ellipsis,color=muted)
                             }
@@ -164,13 +168,16 @@ private fun Notey(dark:Boolean, changeTheme:(Boolean)->Unit) {
                             val date = displayDate(note.modified,trash)
                             if(trash) {
                                 Text(date,style=caption)
-                                Action("Restore Note",R.drawable.icon_restore_note,Modifier.fillMaxWidth(),blue,action=change)
-                                Action("Delete forever",R.drawable.icon_trash,Modifier.fillMaxWidth(),tint=red) {
+                                Action("Restore Note",R.drawable.icon_restore_note,Modifier.fillMaxWidth(),accent,action=change)
+                                Action("Delete forever",R.drawable.icon_trash,Modifier.fillMaxWidth(),fill=paper,tint=red) {
                                     confirmDeleteId = note.id
                                 }
-                            } else Row(verticalAlignment=Alignment.CenterVertically) {
-                                Text(date,Modifier.weight(1f),style=caption)
-                                Action("Trash",R.drawable.icon_trash,tint=red,action=change)
+                            } else {
+                                HorizontalDivider(thickness=2.dp,color=line)
+                                Row(verticalAlignment=Alignment.CenterVertically) {
+                                    Text(date,Modifier.weight(1f),style=caption)
+                                    Action("Trash",R.drawable.icon_trash,fill=paper,tint=red,action=change)
+                                }
                             }
                         }
                     }
@@ -180,7 +187,7 @@ private fun Notey(dark:Boolean, changeTheme:(Boolean)->Unit) {
     }
     val deleteId = confirmDeleteId
     if(trash && deleteId != null) AlertDialog(
-        containerColor=paper,shape=RoundedCornerShape(16.dp),
+        containerColor=paper,shape=frame,
         onDismissRequest={ confirmDeleteId = null },
         text={ Text("Delete this note forever? This can't be undone.") },
         dismissButton={ TextButton({ confirmDeleteId = null }) { Text("Cancel") } },
@@ -193,7 +200,7 @@ private fun Notey(dark:Boolean, changeTheme:(Boolean)->Unit) {
         }) { Text("Delete forever",color=red) } }
     )
     if(trash && confirmEmpty) AlertDialog(
-        containerColor=paper,shape=RoundedCornerShape(16.dp),
+        containerColor=paper,shape=frame,
         onDismissRequest={ confirmEmpty = false },
         text={
             val n = notes?.size ?: 0
@@ -238,35 +245,35 @@ private fun ColumnScope.Writing(id:String,compact:Boolean) {
     val saved = session.status=="Saved"
     if(!compact || !saved) Row(Modifier.fillMaxWidth().background(strip).padding(horizontal=16.dp,vertical=8.dp),
         verticalAlignment=Alignment.CenterVertically) {
-        val green = if (palette.background == night.background) Color(0xff88d8aa) else Color(0xff1e6b47)
         if(saved) Icon(painterResource(R.drawable.icon_saved),null,Modifier.size(20.dp),green)
         Text(if(saved) "Saved on this device" else session.status,Modifier.weight(1f).padding(start=4.dp),
-            style=if(saved) caption.copy(fontSize=15.sp,fontWeight=FontWeight.Bold) else caption,color=if(saved) green else muted)
+            style=if(saved) label else caption,color=if(saved) green else muted)
         Text("$count word"+(if(count==1) "" else "s")+" · $tasks task"+(if(tasks==1) "" else "s"),style=caption)
     }
     if(session.warning.isNotEmpty()) Text(session.warning,color=red)
     var focusAt by remember { mutableIntStateOf(-1) }
-    Surface(Modifier.weight(1f).fillMaxWidth().padding(if(compact) 2.dp else 16.dp),shape=RoundedCornerShape(12.dp),
-        color=paper,border=BorderStroke(1.dp,line)) {
+    Surface(Modifier.weight(1f).fillMaxWidth().padding(if(compact) 2.dp else 16.dp),shape=frame,
+        color=paper,border=BorderStroke(2.dp,line)) {
         Column(Modifier.verticalScroll(rememberScrollState()).padding(if(compact) 4.dp else 16.dp),Arrangement.spacedBy(if(compact) 4.dp else 16.dp)) {
             BasicTextField(session.title,{session.rename(id,it)},Modifier.fillMaxWidth().semantics { contentDescription="Note title" },
-                cursorBrush=SolidColor(blue),enabled=session.ready,singleLine=true,textStyle=titleStyle,decorationBox={ field ->
+                cursorBrush=SolidColor(accent),enabled=session.ready,singleLine=true,textStyle=titleStyle.copy(color=ink),decorationBox={ field ->
                     Box { if(session.title.isEmpty()) Text("Untitled note",style=titleStyle,color=muted); field() }
                 })
-            HorizontalDivider(color=line)
+            HorizontalDivider(thickness=2.dp,color=line)
             blocks.forEachIndexed { index, block ->
                 val requester=remember { FocusRequester() }
                 val content=body.substring(block.start,block.end)
                 Row(verticalAlignment=Alignment.CenterVertically) {
                     if(block.marker>=0) Checkbox(block.done,{
                         if(session.body==body) toggleTask(body,block.marker)?.let { session.edit(id,it) }
-                    },Modifier.semantics { contentDescription=content.ifBlank{"Checklist item"} },enabled=session.ready)
+                    },Modifier.semantics { contentDescription=content.ifBlank{"Checklist item"} },enabled=session.ready,
+                        colors=CheckboxDefaults.colors(checkedColor=palette.outline,uncheckedColor=palette.outline,checkmarkColor=paper))
                     BasicTextField(content,{session.edit(id,body.replaceRange(block.start,block.end,it))},
                         Modifier.weight(1f).focusRequester(requester)
                             .heightIn(min=if(blocks.size==1 && block.marker<0 && !block.heading) 160.dp else 32.dp)
                             .semantics { contentDescription=if(block.heading) "Heading" else if(block.marker>=0) "Checklist item" else "Note body" },
-                        cursorBrush=SolidColor(blue),enabled=session.ready,
-                        textStyle=if(block.heading) titleStyle.copy(fontSize=18.sp) else if(block.done)
+                        cursorBrush=SolidColor(accent),enabled=session.ready,
+                        textStyle=if(block.heading) titleStyle.copy(color=green,fontSize=20.sp,lineHeight=28.sp) else if(block.done)
                             reading.copy(color=muted,textDecoration=TextDecoration.LineThrough) else reading)
                 }
                 LaunchedEffect(focusAt,index) {
@@ -275,7 +282,7 @@ private fun ColumnScope.Writing(id:String,compact:Boolean) {
             }
         }
     }
-    HorizontalDivider(color=line)
+    HorizontalDivider(thickness=2.dp,color=line)
     Row(Modifier.fillMaxWidth().background(paper).padding(horizontal=16.dp,vertical=8.dp),
         horizontalArrangement=Arrangement.spacedBy(8.dp)) {
         Action("Undo",R.drawable.icon_undo,enabled=session.canUndo) {session.step(false)}
@@ -294,7 +301,7 @@ class MainActivity : ComponentActivity() {
         val preferences = getSharedPreferences("appearance", MODE_PRIVATE)
         DraftSession.open(filesDir.resolve("vault").absolutePath,cacheDir.absolutePath)
         setContent {
-            var dark by remember { mutableStateOf(preferences.getBoolean("dark",false)) }
+            var dark by remember { mutableStateOf(preferences.getBoolean("dark",true)) }
             val scheme = if(dark) night else day
             SideEffect {
                 WindowCompat.getInsetsController(window,window.decorView).apply {
@@ -303,7 +310,9 @@ class MainActivity : ComponentActivity() {
                 }
             }
             MaterialTheme(colorScheme=scheme, typography=Typography(bodyLarge=TextStyle(
-                fontFamily=sans,fontSize=16.sp,lineHeight=24.sp))) {
+                fontFamily=mono,fontSize=16.sp,lineHeight=25.sp),
+                bodyMedium=TextStyle(fontFamily=mono,fontSize=16.sp,lineHeight=25.sp),
+                headlineSmall=titleStyle.copy(color=Color.Unspecified),labelLarge=label.copy(color=Color.Unspecified))) {
                 Surface(color=scheme.background,contentColor=scheme.onBackground) {
                     Notey(dark) {
                         dark=it
@@ -365,7 +374,7 @@ private fun LibraryActions() {
         Action("Trash (${session.trashCount})",R.drawable.icon_trash,Modifier.weight(1f)) { session.library(true) }
         Action("Backup",R.drawable.icon_backup,Modifier.weight(1f)) { dialog=true }
     }
-    if(dialog) AlertDialog(containerColor=paper,shape=RoundedCornerShape(16.dp),onDismissRequest={dialog=false},title={Text("Backup")},text={
+    if(dialog) AlertDialog(containerColor=paper,shape=frame,onDismissRequest={dialog=false},title={Text("Backup")},text={
         Column {
             TextButton({dialog=false; pick.launch(arrayOf("*/*"))}) { Text("Import") }
             TextButton({dialog=false; markdown.launch("Note.md")}) { Text("Export current note") }
