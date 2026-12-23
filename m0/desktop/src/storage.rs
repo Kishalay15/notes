@@ -165,7 +165,18 @@ pub fn attach(ui: &Editor, mut draft: Draft) {
         h.step(redo);
         let (title, body) = h.text();
         ui.set_heading(title.into());
-        ui.set_body(body.into());
+        let old = ui.get_body();
+        if old != body {
+            // The caret goes to the end of whatever changed.
+            let same = old.chars().rev().zip(body.chars().rev());
+            let tail: usize = same
+                .take_while(|(a, b)| a == b)
+                .map(|(a, _)| a.len_utf8())
+                .sum();
+            let caret = (body.len() - tail) as i32;
+            super::apply_edit(&ui, body.into());
+            super::place_caret(&ui, caret, caret);
+        }
         ui.set_can_undo(h.can_undo());
         ui.set_can_redo(h.can_redo());
     });

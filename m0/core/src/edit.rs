@@ -28,6 +28,8 @@ pub enum BlockKind {
 pub enum EditCommand {
     InsertText { pos: usize, text: String },
     ReplaceRange { start: usize, end: usize, text: String },
+    /// Enter inside a list: continues it, or ends it on an empty item. Fails anywhere else.
+    NewLine { start: usize, end: usize },
     ToggleInline { start: usize, end: usize, style: Style },
     SetBlockType { line: usize, kind: BlockKind },
     ToggleChecklist { line: usize },
@@ -62,6 +64,32 @@ pub fn apply(source: &str, cmd: EditCommand) -> Result<EditResult, String> {
             out.push_str(&source[end_b..]);
             let cursor = start + text.chars().count();
             finish(out, cursor, cursor)
+        }
+        EditCommand::NewLine { start, end } => {
+            let (start_b, _) = range_bytes(source, start, end)?;
+            let lines = line_spans(source);
+            let &(ls, le, ref row) = lines.iter().rfind(|l| l.0 <= start_b).unwrap();
+            let (body, eol) = split_eol(&source[ls..le]);
+            let (indent, marker) = list_marker(body).unwrap_or_default();
+            let content = indent + marker.len();
+            if row.code || marker.is_empty() || start_b < ls + content {
+                return Err("not in a list item".into());
+            }
+            let (start, text) = if start == end && body[content..].trim().is_empty() {
+                (source[..ls].chars().count(), String::new())
+            } else {
+                let next = match marker.split_once('.') {
+                    Some((n, _)) => {
+                        let n: u64 = n.parse().map_err(|_| "list number too large")?;
+                        format!("{}. ", n.saturating_add(1))
+                    }
+                    None if marker.len() > 2 => "- [ ] ".into(),
+                    None => marker.into(),
+                };
+                let nl = if eol == "\r\n" { eol } else { "\n" };
+                (start, format!("{nl}{}{next}", &body[..indent]))
+            };
+            apply(source, EditCommand::ReplaceRange { start, end, text })
         }
         EditCommand::ToggleInline { start, end, style } => {
             let (start_b, end_b) = range_bytes(source, start, end)?;
@@ -346,6 +374,14 @@ fn has_inner_marker(s: &str, marker: &str, style: Style) -> bool {
     } else {
         s.contains(marker)
     }
+}
+
+/// The indent width and marker of a list item, such as `(2, "- [ ] ")`.
+pub fn list_marker(line: &str) -> Option<(usize, &str)> {
+    let indent = line.bytes().take_while(|&b| b == b' ').count();
+    let item = &line[indent..];
+    let marker = &item[..item.len() - strip_block_prefix(item).len()];
+    (!marker.is_empty() && !marker.starts_with(['#', '>'])).then_some((indent, marker))
 }
 
 fn strip_block_prefix(s: &str) -> &str {

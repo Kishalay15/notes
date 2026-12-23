@@ -123,8 +123,13 @@ pub fn blocks(body: &str) -> Vec<Block> {
         }
         start = end + 1;
     }
-    if lines.is_empty() {
+    // The caret needs a line to land on after a closing newline.
+    if lines.is_empty()
+        || body.ends_with('\n') && lines.last().is_some_and(|l| l.heading || l.marker >= 0)
+    {
         lines.push(Block {
+            start: body.len() as i32,
+            end: body.len() as i32,
             marker: -1,
             ..Default::default()
         });
