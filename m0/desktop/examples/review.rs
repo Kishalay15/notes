@@ -10,7 +10,7 @@ mod app {
         let draft = notey_core::vault::Draft::open(temp.path(), "review")?;
         let ui = editor()?;
         configure_theme(&ui, temp.path().join("settings"));
-        if std::env::args().any(|arg| arg == "--dark") { ui.invoke_toggle_theme(); }
+        if std::env::args().any(|arg| arg == "--light") { ui.invoke_toggle_theme(); }
         storage::attach(&ui, draft);
         ui.set_heading("Weekly planning".into());
         ui.set_body("Meeting notes for Monday\n# Next steps\n- [x] Send the agenda\n- [ ] Confirm the room".into());

@@ -56,7 +56,7 @@ def card_action(label):
         items=nodes()
         for card in reversed(items):
             labels=[n.get("text") for n in card.iter() if n.get("text")]
-            if token not in labels or label not in labels or len(labels)>4:
+            if token not in labels or label not in labels or len(labels)>5:
                 continue
             action=next(n for n in card.iter() if n.get("text")==label)
             if "NoteyQA" in labels[0] and labels[0]==token:
@@ -89,8 +89,8 @@ print(shell(f"am start -W -n {pkg}/dev.notey.MainActivity"),flush=True)
 find(token)
 find("Tea")
 touch("All Notes")
-touch("Dark mode")
-touch("Dark mode")
+touch("Light")
+touch("Dark")
 touch("Backup")
 touch("Close")
 touch("Type a title or word...")
