@@ -201,6 +201,71 @@ pub fn display_markdown(text: &str, done: bool) -> Option<String> {
     styled.then(|| lines.join("\n\n"))
 }
 
+/// A stretch of text that looks the same throughout.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Run {
+    pub text: String,
+    pub bold: bool,
+    pub italic: bool,
+    pub strike: bool,
+    pub code: bool,
+    pub link: Option<String>,
+}
+
+/// `display_markdown` for platforms that style text themselves. Empty when plain text looks the same.
+pub fn display_runs(text: &str, done: bool) -> Vec<Run> {
+    let Some(markdown) = display_markdown(text, done) else {
+        return vec![];
+    };
+    let mut runs: Vec<Run> = vec![];
+    let mut now = Run::default();
+    for event in Parser::new_ext(&markdown, Options::ENABLE_STRIKETHROUGH) {
+        let (text, code) = match event {
+            Event::Start(Tag::Paragraph) if !runs.is_empty() => ("\n".into(), false),
+            Event::Start(Tag::Strong) | Event::End(TagEnd::Strong) => {
+                now.bold = !now.bold;
+                continue;
+            }
+            Event::Start(Tag::Emphasis) | Event::End(TagEnd::Emphasis) => {
+                now.italic = !now.italic;
+                continue;
+            }
+            Event::Start(Tag::Strikethrough) | Event::End(TagEnd::Strikethrough) => {
+                now.strike = !now.strike;
+                continue;
+            }
+            Event::Start(Tag::Link { dest_url, .. }) => {
+                now.link = Some(dest_url.into_string());
+                continue;
+            }
+            Event::End(TagEnd::Link) => {
+                now.link = None;
+                continue;
+            }
+            Event::Code(text) => (text, true),
+            Event::Text(text) => (text, false),
+            _ => continue,
+        };
+        let next = Run {
+            text: text.into_string(),
+            code,
+            ..now.clone()
+        };
+        match runs.last_mut() {
+            Some(last)
+                if Run {
+                    text: last.text.clone(),
+                    ..next.clone()
+                } == *last =>
+            {
+                last.text.push_str(&next.text)
+            }
+            _ => runs.push(next),
+        }
+    }
+    runs
+}
+
 fn push_escaped(out: &mut String, text: &str) {
     for c in text.chars() {
         if c.is_ascii_punctuation() {
@@ -302,4 +367,26 @@ fn only_long_text_splits_and_never_inside_code() {
     assert_eq!(parts, ["0123456789\n0123456789\n", "next\nlast"]);
     assert_eq!(count("0123456789\n0123456789\n01234\nz"), 2);
     assert_eq!(count("```\n0123456789\n0123456789\n\n0123456789\n```"), 1);
+}
+
+#[test]
+fn runs_carry_the_same_formatting_as_the_page() {
+    assert!(display_runs("plain *", false).is_empty());
+    let runs = display_runs(
+        "a **b *c*** 1 * 2\n- `d`\n[e](https://x.y) [f](file:///g)",
+        false,
+    );
+    let shown: String = runs.iter().map(|r| r.text.as_str()).collect();
+    assert_eq!(shown, "a b c 1 * 2\n• d\ne f");
+    let find = |t: &str| runs.iter().find(|r| r.text == t).unwrap();
+    assert!(find("b ").bold && !find("b ").italic);
+    assert!(find("c").bold && find("c").italic);
+    assert!(find("d").code);
+    assert_eq!(find("e").link.as_deref(), Some("https://x.y"));
+    assert_eq!(runs.iter().filter(|r| r.link.is_some()).count(), 1);
+    assert!(
+        display_runs("a\n\nb", true)
+            .iter()
+            .any(|r| r.strike && r.text == "b")
+    );
 }

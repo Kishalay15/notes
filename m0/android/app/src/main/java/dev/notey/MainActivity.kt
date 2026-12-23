@@ -1,4 +1,6 @@
 package dev.notey
+import uniffi.notey_ffi.applyEditUtf16
+import uniffi.notey_ffi.displayRuns
 import uniffi.notey_ffi.editorBlocks
 import uniffi.notey_ffi.toggleTask
 import androidx.activity.compose.BackHandler
@@ -21,6 +23,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 
@@ -31,6 +34,7 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.*
 import androidx.compose.ui.text.font.*
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.semantics.*
@@ -230,6 +234,28 @@ private fun displayDate(value:String,trash:Boolean):String {
 }
 
 private val words = Regex("""\S+""")
+/** How a block looks while it isn't being edited. Null when it looks the same as its Markdown. */
+@Composable
+private fun formatted(text:String,done:Boolean):AnnotatedString? {
+    val runs=remember(text,done) { displayRuns(text,done) }
+    if(runs.isEmpty()) return null
+    val link=TextLinkStyles(SpanStyle(color=green,textDecoration=TextDecoration.Underline))
+    val code=strip
+    return buildAnnotatedString {
+        for(run in runs) {
+            val style=SpanStyle(
+                fontWeight=if(run.bold) FontWeight.Bold else null,
+                fontStyle=if(run.italic) FontStyle.Italic else null,
+                textDecoration=if(run.strike) TextDecoration.LineThrough else null,
+                background=if(run.code) code else Color.Unspecified)
+            val url=run.link
+            withStyle(style) {
+                if(url==null) append(run.text) else withLink(LinkAnnotation.Url(url,link)) { append(run.text) }
+            }
+        }
+    }
+}
+
 @Composable
 private fun ColumnScope.Writing(id:String,compact:Boolean) {
     val body = session.body
@@ -251,7 +277,8 @@ private fun ColumnScope.Writing(id:String,compact:Boolean) {
         Text("$count word"+(if(count==1) "" else "s")+" · $tasks task"+(if(tasks==1) "" else "s"),style=caption)
     }
     if(session.warning.isNotEmpty()) Text(session.warning,color=red)
-    var focusAt by remember { mutableIntStateOf(-1) }
+    val caret = session.caret
+    val caretBlock = if(caret==null) -1 else blocks.indexOfFirst { caret.end<=it.end }
     Surface(Modifier.weight(1f).fillMaxWidth().padding(if(compact) 2.dp else 16.dp),shape=frame,
         color=paper,border=BorderStroke(2.dp,line)) {
         Column(Modifier.verticalScroll(rememberScrollState()).padding(if(compact) 4.dp else 16.dp),Arrangement.spacedBy(if(compact) 4.dp else 16.dp)) {
@@ -263,21 +290,52 @@ private fun ColumnScope.Writing(id:String,compact:Boolean) {
             blocks.forEachIndexed { index, block ->
                 val requester=remember { FocusRequester() }
                 val content=body.substring(block.start,block.end)
+                var field by remember { mutableStateOf(TextFieldValue(content)) }
+                val at=if(index!=caretBlock || caret==null) null else
+                    TextRange((caret.start-block.start).coerceIn(0,content.length),(caret.end-block.start).coerceIn(0,content.length))
+                // An unchanged field keeps the keyboard's unfinished word.
+                val shown=if(field.text==content && (at==null || field.selection==at)) field else TextFieldValue(content,at ?: field.selection.coerceIn(0,content.length))
+                var editing by remember { mutableStateOf(false) }
+                val formatted=if(editing) null else formatted(content,block.done)
+                val style=if(block.heading) titleStyle.copy(color=green,fontSize=20.sp,lineHeight=28.sp) else if(block.done)
+                    reading.copy(color=muted,textDecoration=TextDecoration.LineThrough) else reading
                 Row(verticalAlignment=Alignment.CenterVertically) {
                     if(block.marker>=0) Checkbox(block.done,{
                         if(session.body==body) toggleTask(body,block.marker)?.let { session.edit(id,it) }
                     },Modifier.semantics { contentDescription=content.ifBlank{"Checklist item"} },enabled=session.ready,
                         colors=CheckboxDefaults.colors(checkedColor=palette.outline,uncheckedColor=palette.outline,checkmarkColor=paper))
-                    BasicTextField(content,{session.edit(id,body.replaceRange(block.start,block.end,it))},
-                        Modifier.weight(1f).focusRequester(requester)
+                    BasicTextField(shown,{ next ->
+                            field=next
+                            if(next.text!=content) {
+                                val enter=enterAt(content,next.text,next.selection.end)
+                                // Fails outside a list, where Enter is an ordinary line break.
+                                val item=if(enter==null) null else runCatching {
+                                    val at=(block.start+enter).toUInt()
+                                    applyEditUtf16(body.replaceRange(block.start,block.end,next.text.removeRange(enter,enter+1)),"newline",at,at,"")
+                                }.getOrNull()
+                                if(item!=null) session.edit(id,item.text,TextRange(item.selStartUtf16.toInt(),item.selEndUtf16.toInt()))
+                                else session.edit(id,body.replaceRange(block.start,block.end,next.text),
+                                    TextRange(block.start+next.selection.start,block.start+next.selection.end))
+                            } else if(session.body==body)
+                                session.move(TextRange(block.start+next.selection.start,block.start+next.selection.end))
+                        },
+                        Modifier.weight(1f).focusRequester(requester).onFocusChanged { editing=it.isFocused }
                             .heightIn(min=if(blocks.size==1 && block.marker<0 && !block.heading) 160.dp else 32.dp)
                             .semantics { contentDescription=if(block.heading) "Heading" else if(block.marker>=0) "Checklist item" else "Note body" },
                         cursorBrush=SolidColor(accent),enabled=session.ready,
-                        textStyle=if(block.heading) titleStyle.copy(color=green,fontSize=20.sp,lineHeight=28.sp) else if(block.done)
-                            reading.copy(color=muted,textDecoration=TextDecoration.LineThrough) else reading)
+                        textStyle=style) { input ->
+                        // The field stays underneath, so a tap on the text starts editing there.
+                        Box {
+                            Box(if(formatted==null) Modifier else Modifier.matchParentSize().alpha(0f)) { input() }
+                            if(formatted!=null) Text(formatted,style=style,
+                                modifier=if(formatted.hasLinkAnnotations(0,formatted.length)) Modifier else Modifier.clearAndSetSemantics {})
+                        }
+                    }
                 }
-                LaunchedEffect(focusAt,index) {
-                    if(focusAt==block.start && block.marker>=0) { requester.requestFocus(); focusAt=-1 }
+                // Runs in the same frame, so a fast key can't land in the old place.
+                DisposableEffect(caret,body) {
+                    if(at!=null) requester.requestFocus()
+                    onDispose {}
                 }
             }
         }
@@ -290,8 +348,7 @@ private fun ColumnScope.Writing(id:String,compact:Boolean) {
         Spacer(Modifier.weight(1f))
         Action("Checklist",R.drawable.icon_checklist,fill=palette.secondaryContainer,tint=palette.onSecondaryContainer) {
             val prefix=if(body.isEmpty() || body.endsWith('\n')) body else body+"\n"
-            session.edit(id,prefix+"- [ ] ")
-            focusAt=prefix.length+6
+            session.edit(id,prefix+"- [ ] ",TextRange(prefix.length+6))
         }
     }
 }
