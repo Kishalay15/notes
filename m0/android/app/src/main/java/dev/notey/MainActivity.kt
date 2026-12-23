@@ -1,0 +1,409 @@
+package dev.notey
+import uniffi.notey_ffi.editorBlocks
+import uniffi.notey_ffi.toggleTask
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.ui.graphics.SolidColor
+import androidx.core.view.WindowCompat
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.text.style.TextOverflow
+import android.os.Bundle
+import kotlinx.coroutines.launch
+import android.provider.OpenableColumns
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.ui.platform.LocalContext
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.compose.foundation.layout.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.unit.dp
+
+
+import androidx.compose.foundation.*
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.*
+import androidx.compose.ui.text.font.*
+import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.semantics.*
+import androidx.compose.ui.focus.*
+import java.time.*
+import java.time.format.DateTimeFormatter
+
+private val day = lightColorScheme(
+    primary=Color(0xff13456f), onPrimary=Color.White,
+    secondaryContainer=Color(0xffd4e4fa), onSecondaryContainer=Color(0xff13456f),
+    background=Color(0xfff9f9fd), onBackground=Color(0xff1a1c1f),
+    surface=Color.White, surfaceContainerLow=Color(0xfff3f3f7), onSurface=Color(0xff1a1c1f),
+    onSurfaceVariant=Color(0xff42474e), outline=Color(0xff72777f),
+    outlineVariant=Color(0xffc2c7cf), error=Color(0xffba1a1a)
+)
+private val night = darkColorScheme(
+    primary=Color(0xffa0cafb), onPrimary=Color(0xff003257),
+    secondaryContainer=Color(0xff39485a), onSecondaryContainer=Color(0xffe9f1ff),
+    background=Color(0xff111316), onBackground=Color(0xffe2e2e6),
+    surface=Color(0xff1a1c1f), surfaceContainerLow=Color(0xff1e2023), onSurface=Color(0xffe2e2e6),
+    onSurfaceVariant=Color(0xffc2c7cf), outline=Color(0xff8c9199),
+    outlineVariant=Color(0xff42474e), error=Color(0xffffb4ab)
+)
+private val palette @Composable get() = MaterialTheme.colorScheme
+private val blue @Composable get() = palette.primary
+private val ink @Composable get() = palette.onSurface
+private val muted @Composable get() = palette.onSurfaceVariant
+private val line @Composable get() = palette.outlineVariant
+private val strip @Composable get() = palette.surfaceContainerLow
+private val paper @Composable get() = palette.surface
+private val red @Composable get() = palette.error
+private val sans = FontFamily(Font(R.font.ptsans), Font(R.font.ptsans_bold, FontWeight.Bold))
+private val reading @Composable get() = TextStyle(color=ink,fontFamily=sans,fontSize=18.sp,lineHeight=29.sp)
+private val titleStyle @Composable get() = TextStyle(color=ink,fontFamily=FontFamily(Font(R.font.archivo)),
+    fontSize=24.sp,lineHeight=32.sp,letterSpacing=(-0.1).sp)
+private val caption @Composable get() = reading.copy(fontSize=14.sp,lineHeight=20.sp,color=muted)
+private val session get() = DraftSession
+
+@Composable
+private fun Action(label:String, icon:Int, modifier:Modifier=Modifier, fill:Color=paper,
+                   tint:Color=blue, enabled:Boolean=true, action:()->Unit) {
+    val active = enabled && session.ready
+    Surface(onClick=action, enabled=active, modifier=modifier.heightIn(min=48.dp),
+        color=if(active) fill else strip, shape=RoundedCornerShape(8.dp),
+        border=BorderStroke(1.dp,if(!active) line else if(fill==paper) palette.outline else if(fill==palette.secondaryContainer) blue else fill),
+        contentColor=if(!active) muted else if(fill==blue) palette.onPrimary else tint) {
+        Row(Modifier.padding(horizontal=8.dp,vertical=4.dp),Arrangement.Center,Alignment.CenterVertically) {
+            Icon(painterResource(icon),null,Modifier.size(20.dp))
+            Spacer(Modifier.width(4.dp))
+            Text(label, color=LocalContentColor.current, fontSize=if(fill==blue) 16.sp else 15.sp,fontWeight=FontWeight.Bold)
+        }
+    }
+}
+
+@Composable
+private fun Notey(dark:Boolean, changeTheme:(Boolean)->Unit) {
+    val notes = session.notes
+    val trash = notes != null && session.trash
+    val id = session.id
+    var confirmDeleteId by remember { mutableStateOf<String?>(null) }
+    var confirmEmpty by remember { mutableStateOf(false) }
+    LaunchedEffect(trash) {
+        if (!trash) {
+            confirmDeleteId = null
+            confirmEmpty = false
+        }
+    }
+    val compact=androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp < 500 &&
+        WindowInsets.ime.getBottom(androidx.compose.ui.platform.LocalDensity.current)>0
+    BackHandler(notes!=null) { if(trash) session.library(false) else session.navigate(false,id) }
+    Column(Modifier.fillMaxSize().background(palette.background).systemBarsPadding().imePadding()) {
+        if(!compact) Row(Modifier.fillMaxWidth().background(paper).padding(horizontal=16.dp,vertical=8.dp),
+            Arrangement.SpaceBetween,Alignment.CenterVertically) {
+            if(notes==null || trash) Action("All Notes",R.drawable.icon_back) { session.navigate(true) }
+            else Row(verticalAlignment=Alignment.CenterVertically) {
+                Image(painterResource(R.drawable.logo),null,Modifier.size(28.dp))
+                Spacer(Modifier.width(8.dp))
+                Text("All Notes",style=titleStyle)
+            }
+            if(trash) Text("Trash",style=titleStyle)
+            Action(if(trash) "New" else "New Note",R.drawable.icon_new_note,fill=blue) { session.navigate(false) }
+        }
+        HorizontalDivider(color=line)
+        if(session.notice.isNotEmpty()) RecoveryNotice(session.notice)
+        if(notes==null) key(id) { Writing(id,compact) }
+        else {
+            if(session.status!="Saved") Text(session.status,Modifier.padding(8.dp))
+            LazyColumn(contentPadding=PaddingValues(16.dp), verticalArrangement=Arrangement.spacedBy(16.dp)) {
+                if(trash) item {
+                    Column(verticalArrangement=Arrangement.spacedBy(8.dp)) {
+                        Row(Modifier.background(strip).padding(8.dp), horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+                            Icon(painterResource(R.drawable.icon_info),null,Modifier.size(24.dp),tint=blue)
+                            Text("Notes in Trash are kept for 30 days before being permanently removed.")
+                        }
+                        if(notes.isNotEmpty()) Action("Empty Trash",R.drawable.icon_trash,Modifier.fillMaxWidth(),tint=red) {
+                            confirmEmpty = true
+                        }
+                    }
+                } else item {
+                    Text("Search your notes",fontWeight=FontWeight.Bold)
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedTextField(session.query,session::search,Modifier.fillMaxWidth().background(paper),
+                        shape=RoundedCornerShape(8.dp),enabled=session.ready,singleLine=true,
+                        leadingIcon={ Icon(painterResource(R.drawable.icon_search),null,Modifier.size(24.dp)) },
+                        placeholder={ Text("Type a title or word...") })
+                    Spacer(Modifier.height(16.dp))
+                    LibraryActions()
+                    Row(Modifier.fillMaxWidth().padding(top=8.dp).heightIn(min=48.dp)
+                        .toggleable(value=dark,role=Role.Switch,onValueChange=changeTheme),
+                        Arrangement.SpaceBetween,Alignment.CenterVertically) {
+                        Text("Dark mode",color=ink,fontWeight=FontWeight.Bold)
+                        Switch(checked=dark,onCheckedChange=null)
+                    }
+                }
+                if(notes.isEmpty()) item { Text(if(trash) "Trash is empty." else "No notes match your search.") }
+                items(notes,key={it.id}) { note ->
+                    Surface(shape=RoundedCornerShape(12.dp),border=BorderStroke(1.dp,line),color=paper) {
+                        Column(Modifier.fillMaxWidth().padding(16.dp),Arrangement.spacedBy(if(trash) 16.dp else 8.dp)) {
+                            Column(Modifier.fillMaxWidth().clickable(enabled=session.ready && !trash,onClickLabel="Open note") {
+                                session.navigate(false,note.id)
+                            },Arrangement.spacedBy(8.dp)) {
+                                Text(note.title.ifBlank{"Untitled note"},style=titleStyle.copy(fontSize=18.sp,lineHeight=26.sp),
+                                    maxLines=1,overflow=TextOverflow.Ellipsis)
+                                Text(note.excerpt.ifBlank{"Empty note"},maxLines=2,overflow=TextOverflow.Ellipsis,color=muted)
+                            }
+                            val change = { session.library(trash) {
+                                it.setTrashed(note.id,!trash)
+                                if(trash) "Restored" else "Moved to Trash"
+                            } }
+                            val date = displayDate(note.modified,trash)
+                            if(trash) {
+                                Text(date,style=caption)
+                                Action("Restore Note",R.drawable.icon_restore_note,Modifier.fillMaxWidth(),blue,action=change)
+                                Action("Delete forever",R.drawable.icon_trash,Modifier.fillMaxWidth(),tint=red) {
+                                    confirmDeleteId = note.id
+                                }
+                            } else Row(verticalAlignment=Alignment.CenterVertically) {
+                                Text(date,Modifier.weight(1f),style=caption)
+                                Action("Trash",R.drawable.icon_trash,tint=red,action=change)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    val deleteId = confirmDeleteId
+    if(trash && deleteId != null) AlertDialog(
+        containerColor=paper,shape=RoundedCornerShape(16.dp),
+        onDismissRequest={ confirmDeleteId = null },
+        text={ Text("Delete this note forever? This can't be undone.") },
+        dismissButton={ TextButton({ confirmDeleteId = null }) { Text("Cancel") } },
+        confirmButton={ TextButton({
+            confirmDeleteId = null
+            session.library(true) {
+                it.deleteForever(deleteId)
+                "Deleted forever"
+            }
+        }) { Text("Delete forever",color=red) } }
+    )
+    if(trash && confirmEmpty) AlertDialog(
+        containerColor=paper,shape=RoundedCornerShape(16.dp),
+        onDismissRequest={ confirmEmpty = false },
+        text={
+            val n = notes?.size ?: 0
+            Text(if(n == 1) "Empty Trash? All 1 note in Trash will be permanently deleted. This can't be undone."
+                else "Empty Trash? All $n notes in Trash will be permanently deleted. This can't be undone.")
+        },
+        dismissButton={ TextButton({ confirmEmpty = false }) { Text("Cancel") } },
+        confirmButton={ TextButton({
+            confirmEmpty = false
+            session.library(true) {
+                val n = it.emptyTrash().toInt()
+                if(n == 1) "1 note deleted forever" else "$n notes deleted forever"
+            }
+        }) { Text("Empty Trash",color=red) } }
+    )
+}
+
+private fun displayDate(value:String,trash:Boolean):String {
+    val date = runCatching { Instant.parse(value).atZone(ZoneId.systemDefault()) }.getOrNull() ?: return ""
+    val today = LocalDate.now()
+    val day = when(date.toLocalDate()) {
+        today -> "Today"
+        today.minusDays(1) -> "Yesterday"
+        else -> date.format(DateTimeFormatter.ofPattern("MMM d, yyyy"))
+    }
+    return (if(trash) "Deleted " else "") + day + date.format(DateTimeFormatter.ofPattern(", h:mm a"))
+}
+
+private val words = Regex("""\S+""")
+@Composable
+private fun ColumnScope.Writing(id:String,compact:Boolean) {
+    val body = session.body
+    val blocks = remember(body) { editorBlocks(body) }
+    val tasks = blocks.count { it.marker >= 0 }
+    var count by remember { mutableIntStateOf(0) }
+    LaunchedEffect(body) {
+        kotlinx.coroutines.delay(120)
+        count=kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+            blocks.sumOf { words.findAll(body.substring(it.start,it.end)).count() }
+        }
+    }
+    val saved = session.status=="Saved"
+    if(!compact || !saved) Row(Modifier.fillMaxWidth().background(strip).padding(horizontal=16.dp,vertical=8.dp),
+        verticalAlignment=Alignment.CenterVertically) {
+        val green = if (palette.background == night.background) Color(0xff88d8aa) else Color(0xff1e6b47)
+        if(saved) Icon(painterResource(R.drawable.icon_saved),null,Modifier.size(20.dp),green)
+        Text(if(saved) "Saved on this device" else session.status,Modifier.weight(1f).padding(start=4.dp),
+            style=if(saved) caption.copy(fontSize=15.sp,fontWeight=FontWeight.Bold) else caption,color=if(saved) green else muted)
+        Text("$count word"+(if(count==1) "" else "s")+" · $tasks task"+(if(tasks==1) "" else "s"),style=caption)
+    }
+    if(session.warning.isNotEmpty()) Text(session.warning,color=red)
+    var focusAt by remember { mutableIntStateOf(-1) }
+    Surface(Modifier.weight(1f).fillMaxWidth().padding(if(compact) 2.dp else 16.dp),shape=RoundedCornerShape(12.dp),
+        color=paper,border=BorderStroke(1.dp,line)) {
+        Column(Modifier.verticalScroll(rememberScrollState()).padding(if(compact) 4.dp else 16.dp),Arrangement.spacedBy(if(compact) 4.dp else 16.dp)) {
+            BasicTextField(session.title,{session.rename(id,it)},Modifier.fillMaxWidth().semantics { contentDescription="Note title" },
+                cursorBrush=SolidColor(blue),enabled=session.ready,singleLine=true,textStyle=titleStyle,decorationBox={ field ->
+                    Box { if(session.title.isEmpty()) Text("Untitled note",style=titleStyle,color=muted); field() }
+                })
+            HorizontalDivider(color=line)
+            blocks.forEachIndexed { index, block ->
+                val requester=remember { FocusRequester() }
+                val content=body.substring(block.start,block.end)
+                Row(verticalAlignment=Alignment.CenterVertically) {
+                    if(block.marker>=0) Checkbox(block.done,{
+                        if(session.body==body) toggleTask(body,block.marker)?.let { session.edit(id,it) }
+                    },Modifier.semantics { contentDescription=content.ifBlank{"Checklist item"} },enabled=session.ready)
+                    BasicTextField(content,{session.edit(id,body.replaceRange(block.start,block.end,it))},
+                        Modifier.weight(1f).focusRequester(requester)
+                            .heightIn(min=if(blocks.size==1 && block.marker<0 && !block.heading) 160.dp else 32.dp)
+                            .semantics { contentDescription=if(block.heading) "Heading" else if(block.marker>=0) "Checklist item" else "Note body" },
+                        cursorBrush=SolidColor(blue),enabled=session.ready,
+                        textStyle=if(block.heading) titleStyle.copy(fontSize=18.sp) else if(block.done)
+                            reading.copy(color=muted,textDecoration=TextDecoration.LineThrough) else reading)
+                }
+                LaunchedEffect(focusAt,index) {
+                    if(focusAt==block.start && block.marker>=0) { requester.requestFocus(); focusAt=-1 }
+                }
+            }
+        }
+    }
+    HorizontalDivider(color=line)
+    Row(Modifier.fillMaxWidth().background(paper).padding(horizontal=16.dp,vertical=8.dp),
+        horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+        Action("Undo",R.drawable.icon_undo,enabled=session.canUndo) {session.step(false)}
+        Action("Redo",R.drawable.icon_redo,enabled=session.canRedo) {session.step(true)}
+        Spacer(Modifier.weight(1f))
+        Action("Checklist",R.drawable.icon_checklist,fill=palette.secondaryContainer,tint=palette.onSecondaryContainer) {
+            val prefix=if(body.isEmpty() || body.endsWith('\n')) body else body+"\n"
+            session.edit(id,prefix+"- [ ] ")
+            focusAt=prefix.length+6
+        }
+    }
+}
+class MainActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        val preferences = getSharedPreferences("appearance", MODE_PRIVATE)
+        DraftSession.open(filesDir.resolve("vault").absolutePath,cacheDir.absolutePath)
+        setContent {
+            var dark by remember { mutableStateOf(preferences.getBoolean("dark",false)) }
+            val scheme = if(dark) night else day
+            SideEffect {
+                WindowCompat.getInsetsController(window,window.decorView).apply {
+                    isAppearanceLightStatusBars = !dark
+                    isAppearanceLightNavigationBars = !dark
+                }
+            }
+            MaterialTheme(colorScheme=scheme, typography=Typography(bodyLarge=TextStyle(
+                fontFamily=sans,fontSize=16.sp,lineHeight=24.sp))) {
+                Surface(color=scheme.background,contentColor=scheme.onBackground) {
+                    Notey(dark) {
+                        dark=it
+                        preferences.edit().putBoolean("dark",it).apply()
+                    }
+                }
+            }
+        }
+    }
+
+    override fun onPause() {
+        DraftSession.flush()
+        super.onPause()
+    }
+}
+
+@Composable
+private fun LibraryActions() {
+    val session = DraftSession
+    val context = LocalContext.current.applicationContext
+    val resolver = context.contentResolver
+    val pick = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) session.library(false) { file ->
+            val name = resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
+                if (it.moveToFirst()) it.getString(0) else null
+            } ?: error("Missing file name")
+            val tmp = java.io.File.createTempFile("notey", ".import", context.cacheDir)
+            try {
+                resolver.openInputStream(uri)?.use { input ->
+                    tmp.outputStream().use { output ->
+                        copyImport(name, input, output) { context.cacheDir.usableSpace }
+                    }
+                } ?: error("Cannot open file")
+                file.importPath(name, tmp.absolutePath)
+            } finally { tmp.delete() }
+        }
+    }
+    val markdown = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/markdown")) { uri ->
+        if (uri != null) session.library(false) { file ->
+            val bytes = file.body().toByteArray()
+            resolver.openOutputStream(uri, "wt")?.use { it.write(bytes) } ?: error("Cannot write Markdown")
+            "Exported current note"
+        }
+    }
+    val export = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { uri ->
+        if (uri != null) session.library(false) { file ->
+            val tmp = java.io.File.createTempFile("notey", ".zip", context.cacheDir)
+            try {
+                file.exportPath(tmp.absolutePath)
+                resolver.openOutputStream(uri, "wt")?.use { output ->
+                    tmp.inputStream().use { it.copyTo(output) }
+                } ?: error("Cannot write archive")
+            } finally { tmp.delete() }
+            "Exported active notes"
+        }
+    }
+    var dialog by remember { mutableStateOf(false) }
+    Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+        Action("Trash (${session.trashCount})",R.drawable.icon_trash,Modifier.weight(1f)) { session.library(true) }
+        Action("Backup",R.drawable.icon_backup,Modifier.weight(1f)) { dialog=true }
+    }
+    if(dialog) AlertDialog(containerColor=paper,shape=RoundedCornerShape(16.dp),onDismissRequest={dialog=false},title={Text("Backup")},text={
+        Column {
+            TextButton({dialog=false; pick.launch(arrayOf("*/*"))}) { Text("Import") }
+            TextButton({dialog=false; markdown.launch("Note.md")}) { Text("Export current note") }
+            TextButton({dialog=false; export.launch("Notey.zip")}) { Text("Save backup") }
+        }
+    },confirmButton={TextButton({dialog=false}) {Text("Close")}})
+}
+
+@Composable
+private fun RecoveryNotice(message:String) {
+    val context=LocalContext.current
+    var expanded by remember { mutableStateOf(false) }
+    var result by remember { mutableStateOf("") }
+    val scope=rememberCoroutineScope()
+    val export=rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { uri ->
+        if(uri!=null) scope.launch {
+            result=try {
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    val files=context.filesDir.resolve("vault/quarantine").listFiles() ?: error("Cannot read quarantine")
+                    val stream=context.contentResolver.openOutputStream(uri,"wt") ?: error("Cannot open destination")
+                    java.util.zip.ZipOutputStream(stream).use { zip ->
+                        for(file in files.filter { it.isFile }) {
+                            zip.putNextEntry(java.util.zip.ZipEntry(file.name))
+                            file.inputStream().use { it.copyTo(zip) }
+                            zip.closeEntry()
+                        }
+                    }
+                }
+                "Quarantine exported"
+            } catch(e:Exception) { "Export failed · "+e.message }
+        }
+    }
+    TextButton({expanded=true}) { Text("Vault notices ("+message.lines().size+") · View details") }
+    if(expanded) AlertDialog(onDismissRequest={expanded=false},title={Text("Vault notices")},text={
+        Column(Modifier.verticalScroll(rememberScrollState())) {
+            Text(message)
+            Text(result)
+        }
+    },confirmButton={TextButton({expanded=false}){Text("Close")}},
+    dismissButton={TextButton({export.launch("Quarantine.zip")}){Text("Export quarantine")}})
+}

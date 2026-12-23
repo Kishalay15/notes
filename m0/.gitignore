@@ -1,0 +1,9 @@
+/target/
+.gradle/
+.kotlin/
+build/
+local.properties
+*.jks
+*.keystore
+client_secret*.json
+.env

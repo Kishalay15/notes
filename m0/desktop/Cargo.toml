@@ -1,0 +1,13 @@
+[package]
+name = "notey-desktop"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+tempfile = "3"
+notey-core = { path = "../core" }
+slint = { version = "=1.19.1", default-features = false, features = ["std","backend-winit","renderer-software","compat-1-2"] }
+
+[dev-dependencies]
+i-slint-backend-testing = "=1.19.1"

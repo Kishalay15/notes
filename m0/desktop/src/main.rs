@@ -1,0 +1,767 @@
+mod storage;
+use slint::{ComponentHandle, Model, ModelRc, VecModel};
+
+slint::slint! {
+    #[edition = "1.19"]
+    import { CheckBox, ScrollView } from "std-widgets.slint";
+    import "../assets/fonts/archivo.ttf";
+    import "../assets/fonts/ptsans.ttf";
+    import "../assets/fonts/ptsans_bold.ttf";
+    global Theme {
+        in-out property <bool> dark;
+        out property <color> on-primary: dark ? #003257 : white;
+        out property <color> workspace: dark ? #111316 : #f9f9fd;
+        out property <color> paper: dark ? #1a1c1f : white;
+        out property <color> strip: dark ? #1e2023 : #f3f3f7;
+        out property <color> ink: dark ? #e2e2e6 : #1a1c1f;
+        out property <color> support: dark ? #c2c7cf : rgb(66,71,78);
+        out property <color> primary: dark ? #a0cafb : #13456f;
+        out property <color> hover: dark ? #c0dcff : #315d88;
+        out property <color> selected: dark ? #39485a : #d4e4fa;
+        out property <color> outline: dark ? #8c9199 : #72777f;
+        out property <color> line: dark ? rgb(66,71,78) : #c2c7cf;
+        out property <color> error: dark ? #ffb4ab : #ba1a1a;
+        out property <color> warning: dark ? #efbf6f : #7a4f01;
+        out property <color> success: dark ? #88d8aa : #1e6b47;
+    }
+    component ThemeSwitch inherits Rectangle {
+        width: 156px; height: 48px;
+        callback toggle();
+        accessible-role: switch;
+        accessible-label: "Dark mode";
+        accessible-checkable: true;
+        accessible-checked: Theme.dark;
+        accessible-action-default => { root.toggle(); }
+        border-radius: 8px;
+        border-width: keys.has-focus ? 2px : 1px;
+        border-color: keys.has-focus ? Theme.primary : Theme.outline;
+        background: hit.has-hover ? Theme.strip : Theme.paper;
+        forward-focus: keys;
+        keys := FocusScope {
+            key-pressed(event) => {
+                if event.text == Key.Return || event.text == " " { root.toggle(); return accept; }
+                return reject;
+            }
+        }
+        HorizontalLayout {
+            padding-left: 12px; padding-right: 12px; spacing: 8px;
+            Text { text: "Dark mode"; color: Theme.ink; font-weight: 700; vertical-alignment: center; }
+            Rectangle {
+                width: 40px; height: 24px; y: (parent.height - self.height) / 2; border-radius: 12px;
+                background: Theme.dark ? Theme.primary : Theme.support;
+                Rectangle { x: Theme.dark ? 19px : 3px; y: 3px; width: 18px; height: 18px;
+                    border-radius: 9px; background: Theme.on-primary; }
+            }
+        }
+        hit := TouchArea { clicked => { root.toggle(); } }
+    }
+    component EntryField inherits Rectangle {
+        in-out property <string> text;
+        in property <string> hint;
+        in property <bool> search;
+        in property <bool> enabled: true;
+        callback edited(string);
+        height: 48px; horizontal-stretch: 1;
+        background: Theme.paper; border-radius: 8px;
+        border-width: input.has-focus ? 2px : 1px;
+        border-color: input.has-focus ? Theme.primary : Theme.outline;
+        forward-focus: input;
+        if search: Image { x: 12px; width: 24px; source: @image-url("../assets/icons/icon_search.svg"); colorize: Theme.primary; image-fit: contain; }
+        if text == "": Text { x: input.x; width: input.width; text: root.hint; overflow: elide; color: Theme.support; vertical-alignment: center; }
+        input := TextInput {
+            x: root.search ? 48px : 12px; width: parent.width - self.x - 12px; height: parent.height;
+            vertical-alignment: center; enabled: root.enabled; single-line: true;
+            accessible-label: root.hint; color: Theme.ink; text <=> root.text;
+            edited => { root.edited(self.text); }
+        }
+    }
+    component Action inherits Rectangle {
+        in property <string> label;
+        in property <image> glyph;
+        in property <bool> enabled: true;
+        in property <bool> selected;
+        in property <bool> primary;
+        in property <bool> danger;
+        callback clicked();
+        accessible-role: button;
+        accessible-label: label;
+        accessible-action-default => { if root.enabled { root.clicked(); } }
+        forward-focus: keys;
+        keys := FocusScope {
+            enabled: root.enabled;
+            key-pressed(e) => {
+                if e.text == Key.Return || e.text == " " { root.clicked(); return accept; }
+                return reject;
+            }
+        }
+        height: 44px;
+        border-radius: 8px;
+        border-width: keys.has-focus || selected ? 2px : 1px;
+        border-color: !enabled ? Theme.line : keys.has-focus || selected || primary ? Theme.primary : Theme.outline;
+        background: !enabled ? Theme.strip : primary ? (hit.has-hover ? Theme.hover : Theme.primary) : selected || hit.has-hover ? Theme.selected : Theme.paper;
+        property <color> ink: !enabled ? Theme.support : primary ? Theme.on-primary : danger ? Theme.error : Theme.primary;
+        HorizontalLayout {
+            padding-left: 14px; padding-right: 14px; spacing: 8px;
+            Image { source: root.glyph; width: 20px; colorize: root.ink; image-fit: contain; }
+            Text { text: root.label; color: root.ink; font-weight: 700; vertical-alignment: center; }
+        }
+        hit := TouchArea { enabled: root.enabled; clicked => { root.clicked(); } }
+    }
+    export struct NoteItem { id: string, heading: string, excerpt: string, date: string }
+    export struct Line { content: string, struck: styled-text, start: int, end: int, marker: int, done: bool, heading: bool, code: bool }
+    export component Editor inherits Window {
+        title: "Notey";
+        in-out property <bool> dark <=> Theme.dark;
+        callback toggle-theme();
+        in property <string> theme-error;
+        preferred-width: 1060px;
+        preferred-height: 700px;
+        min-width: 680px;
+        min-height: 360px;
+        background: Theme.workspace;
+        in property <string> note-id;
+        in property <string> notice;
+        in property <int> notices;
+        property <bool> details;
+        in property <bool> busy;
+        in property <bool> listing;
+        in property <bool> in-trash;
+        in-out property <string> confirm-delete-id;
+        in-out property <bool> confirm-empty;
+        in property <bool> searching;
+        in-out property <string> query;
+        in-out property <bool> files;
+        in property <[NoteItem]> notes;
+        in-out property <string> heading;
+        callback navigate(string);
+        callback valid-title(string) -> bool;
+        in property <string> edit-warning;
+        changed heading => { root.queue-save(); }
+        in-out property <string> body;
+        in property <[Line]> rows;
+        in property <int> count;
+        in property <string> rendered-source;
+        in property <string> status: "Temporary sample";
+        in property <bool> can-undo;
+        in property <bool> can-redo;
+        callback history-step(bool);
+        function history-key(event: KeyEvent) -> EventResult {
+            if event.modifiers.control && !event.modifiers.alt && root.note-id != "" {
+                if event.text == "z" || event.text == "Z" {
+                    root.history-step(event.modifiers.shift);
+                    return accept;
+                }
+                if event.text == "y" {
+                    root.history-step(true);
+                    return accept;
+                }
+            }
+            return reject;
+        }
+        callback queue-save();
+        callback flush-soon();
+        callback refresh();
+        callback toggle(int);
+        changed body => { root.refresh(); root.queue-save(); }
+        callback edit(int,string);
+        callback add(bool);
+        in property <string> modified;
+        default-font-family: "PT Sans";
+        default-font-size: 16px;
+        icon: @image-url("../assets/logo.png");
+        VerticalLayout {
+            x: 0px; y: 0px; width: root.width; height: root.height;
+            spacing: 16px; padding-bottom: 16px;
+            Rectangle {
+                height: 61px; background: Theme.paper;
+                Rectangle { y: 60px; height: 1px; background: Theme.line; }
+                HorizontalLayout {
+                    width: min(parent.width - 48px,1024px); x: (parent.width - self.width)/2;
+                    padding-top: 8px; padding-bottom: 9px; spacing: 8px;
+                    Image { source: @image-url("../assets/logo.png"); width: 32px; image-fit: contain; }
+                    Text { color: Theme.ink; text: "Notey"; font-family: "Archivo"; font-size: 22px; font-weight: 600; vertical-alignment: center; }
+                    Action { label: "All Notes"; glyph: @image-url("../assets/icons/icon_all_notes.svg"); selected: root.listing && !root.in-trash;
+                        enabled: !root.busy; clicked => { root.navigate("list"); } }
+                    Action { label: "Trash"; glyph: @image-url("../assets/icons/icon_trash.svg"); selected: root.listing && root.in-trash;
+                        enabled: !root.busy; clicked => { root.navigate("trash"); } }
+                    Rectangle { horizontal-stretch: 1; }
+                    Action { label: "New Note"; glyph: @image-url("../assets/icons/icon_new_note.svg"); primary: true; enabled: !root.busy;
+                        clicked => { root.navigate(""); } }
+                }
+            }
+            VerticalLayout {
+                width: min(root.width - 48px,768px); x: (root.width - self.width)/2;
+                spacing: 16px;
+                if root.edit-warning != "": Text { text: root.edit-warning; color: Theme.warning; }
+                if root.theme-error != "": Text { text: root.theme-error; color: Theme.warning; wrap: word-wrap; }
+                if root.notice != "": Action {
+                    label: root.details ? "Hide details" : "Vault notices (" + root.notices + ") · View details";
+                    glyph: @image-url("../assets/icons/icon_info.svg");
+                    clicked => {root.details = !root.details;}
+                }
+                if root.notice != "" && root.details: ScrollView {
+                    height: 96px; content-width: self.visible-width;
+                    Text { text: root.notice; wrap: word-wrap; color: Theme.warning; }
+                }
+                if !root.listing: Rectangle {
+                    background: Theme.strip; border-radius: 8px; height: 60px;
+                    HorizontalLayout { padding: 8px; spacing: 8px;
+                        Action { label: "Add Checklist Item"; glyph: @image-url("../assets/icons/icon_checklist.svg"); enabled: !root.busy; clicked => { root.add(false); } }
+                        Action { label: "Add Heading"; glyph: @image-url("../assets/icons/icon_heading.svg"); enabled: !root.busy; clicked => { root.add(true); } }
+                        Rectangle { horizontal-stretch: 1; }
+                        Action { label: "Move to Trash"; glyph: @image-url("../assets/icons/icon_trash.svg"); danger: true; enabled: !root.busy;
+                            clicked => { root.navigate("move:" + root.note-id); } }
+                    }
+                }
+                if root.listing: HorizontalLayout {
+                    VerticalLayout {
+                        Text { color: Theme.ink; text: root.in-trash ? "Trash" : "All Notes"; font-family: "Archivo"; font-size: 28px; font-weight: 600; }
+                        Text { text: root.in-trash ? "Restore any note below to put it back in All Notes." : "Click any note below to open and edit it."; color: Theme.support; }
+                    }
+                    Rectangle { horizontal-stretch: 1; }
+                    if !root.in-trash: Action { label: "Import or Save Backup"; glyph: @image-url("../assets/icons/icon_backup.svg"); clicked => { root.files = !root.files; } }
+                    if root.in-trash && root.notes.length > 0: Action { label: "Empty Trash"; glyph: @image-url("../assets/icons/icon_trash.svg");
+                        danger: true; enabled: !root.busy; clicked => { root.confirm-delete-id = ""; root.confirm-empty = true; } }
+                }
+                if root.listing && !root.in-trash && root.files: HorizontalLayout {
+                spacing: 8px;
+                path := EntryField { hint: "File path (.md, .txt, .json or new .zip)"; }
+                Action {
+                    glyph: @image-url("../assets/icons/icon_backup.svg"); label: "Import"; enabled: !root.busy && path.text != "";
+                    clicked => { root.navigate("import:" + path.text); }
+                }
+                Action {
+                    glyph: @image-url("../assets/icons/icon_note.svg"); label: "Current .md"; enabled: !root.busy && path.text != "";
+                    clicked => { root.navigate("md:" + path.text); }
+                }
+                Action {
+                    glyph: @image-url("../assets/icons/icon_export.svg"); label: "Export ZIP"; enabled: !root.busy && path.text != "";
+                    clicked => { root.navigate("zip:" + path.text); }
+                }
+            }
+
+                if root.listing && root.in-trash: Rectangle {
+                    background: Theme.strip; border-radius: 8px; border-width: 1px; border-color: Theme.line;
+                    HorizontalLayout { padding: 16px; spacing: 8px;
+                        Image { source: @image-url("../assets/icons/icon_info.svg"); colorize: Theme.primary; width: 24px; image-fit: contain; }
+                        Text { color: Theme.ink; text: "Notes in Trash are kept on this device for 30 days before being permanently removed."; wrap: word-wrap; }
+                    }
+                }
+                if root.listing && root.in-trash && (root.confirm-empty || root.confirm-delete-id != ""): Rectangle {
+                    background: Theme.paper; border-radius: 8px; border-width: 1px; border-color: Theme.error;
+                    HorizontalLayout { padding: 16px; spacing: 8px;
+                        Text {
+                            horizontal-stretch: 1; vertical-alignment: center; wrap: word-wrap; color: Theme.ink;
+                            text: root.confirm-empty
+                                ? (root.notes.length == 1
+                                    ? "Empty Trash? All 1 note in Trash will be permanently deleted. This can't be undone."
+                                    : "Empty Trash? All " + root.notes.length + " notes in Trash will be permanently deleted. This can't be undone.")
+                                : "Delete this note forever? This can't be undone.";
+                        }
+                        Action { label: "Cancel"; glyph: @image-url("../assets/icons/icon_back.svg");
+                            enabled: !root.busy; clicked => { root.confirm-delete-id = ""; root.confirm-empty = false; } }
+                        Action { label: root.confirm-empty ? "Empty Trash" : "Delete forever";
+                            glyph: @image-url("../assets/icons/icon_trash.svg");
+                            danger: true; enabled: !root.busy;
+                            clicked => {
+                                if root.confirm-empty { root.navigate("empty-trash"); }
+                                else { root.navigate("purge:" + root.confirm-delete-id); }
+                            } }
+                    }
+                }
+                if root.listing && !root.in-trash: VerticalLayout {
+                    height: 80px; spacing: 8px;
+                    Text { color: Theme.ink; text: "Search your notes"; font-weight: 700; }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        EntryField { search: true; hint: "Type a title or word to find a note...";
+                            text <=> root.query; enabled: !root.busy || root.searching;
+                            edited(t) => { root.navigate("search:" + t); } }
+                        ThemeSwitch { toggle => { root.toggle-theme(); } }
+                    }
+                }
+                if root.listing && root.notes.length == 0: Text { height: 32px; color: Theme.ink;
+                    text: root.in-trash ? "Trash is empty." : "No notes match your search.";
+                }
+                if root.listing: ScrollView {
+                    content-width: self.visible-width; vertical-stretch: 1;
+                    VerticalLayout { spacing: 12px; alignment: start;
+                        for note in root.notes: Rectangle {
+                            border-width: 1px; border-color: Theme.line; border-radius: 12px; height: 112px;
+                            background: open.has-hover ? Theme.strip : Theme.paper;
+                            HorizontalLayout { padding: 16px; spacing: 16px;
+                                Rectangle {
+                                    horizontal-stretch: 1;
+                                    VerticalLayout { spacing: 8px;
+                                        HorizontalLayout { spacing: 8px;
+                                            Text { color: Theme.ink; text: note.heading == "" ? "Untitled note" : note.heading; overflow: elide; horizontal-stretch: 1; font-family: "Archivo"; font-size: 18px; font-weight: 600; }
+                                            Text { text: note.date; color: Theme.support; font-size: 14px; }
+                                        }
+                                        Text { text: note.excerpt; wrap: word-wrap; overflow: elide; height: 46px; color: Theme.support; }
+                                    }
+                                    open := TouchArea { enabled: !root.busy && !root.in-trash; clicked => { root.navigate(note.id); } }
+                                }
+                                Action { label: root.in-trash ? "Restore Note" : "Move to Trash";
+                                    glyph: root.in-trash ? @image-url("../assets/icons/icon_restore_note.svg") : @image-url("../assets/icons/icon_trash.svg");
+                                    primary: root.in-trash; danger: !root.in-trash; enabled: !root.busy;
+                                    clicked => { root.navigate((root.in-trash ? "restore:" : "move:") + note.id); } }
+                                if root.in-trash: Action { label: "Delete forever";
+                                    glyph: @image-url("../assets/icons/icon_trash.svg");
+                                    danger: true; enabled: !root.busy;
+                                    clicked => { root.confirm-empty = false; root.confirm-delete-id = note.id; } }
+                            }
+                        }
+                    }
+                }
+                if !root.listing: ScrollView {
+                    content-width: self.visible-width; vertical-stretch: 1;
+                    Rectangle {
+                        min-height: 560px; background: Theme.paper; border-radius: 12px; border-width: 1px; border-color: Theme.line;
+                        VerticalLayout { padding: 32px; spacing: 16px; alignment: start;
+                            FocusScope {
+                                height: 36px;
+                                key-pressed(e) => { root.history-key(e) }
+                                if root.heading == "": Text { width: parent.width; horizontal-alignment: left; text: "Untitled note"; color: Theme.support; font-family: "Archivo"; font-size: 28px; }
+                                TextInput { width: parent.width; height: parent.height; color: Theme.ink; text: root.heading; edited => { if root.valid-title(self.text) {root.heading=self.text;} else {self.text=root.heading;} } single-line: true; enabled: !root.busy;
+                                    accessible-label: "Note title"; font-size: 28px; font-family: "Archivo"; font-weight: 600; }
+                            }
+                            Text { text: root.modified; color: Theme.support; font-size: 14px; }
+                            Rectangle { height: 1px; background: Theme.line; }
+                            for row[i] in root.rows: HorizontalLayout {
+                                spacing: 8px;
+                                if row.marker >= 0: CheckBox { checked: row.done; enabled: !root.busy; toggled => { root.toggle(row.marker); } }
+                                FocusScope {
+                                    horizontal-stretch: 1; min-height: max(root.rows.length == 1 && row.marker < 0 && !row.heading ? 360px : 32px,field.preferred-height);
+                                    key-pressed(e) => { root.history-key(e) }
+                                    if row.done && !field.has-focus: StyledText {
+                                        text: row.struck; default-font-size: 18px; default-color: Theme.support;
+                                        width: parent.width;
+                                    }
+                                    field := TextInput {
+                                        width: parent.width; height: parent.height; text: row.content; wrap: word-wrap; single-line: false; enabled: !root.busy;
+                                        vertical-alignment: top;
+                                        color: row.done && !self.has-focus ? transparent : row.done ? Theme.support : Theme.ink;
+                                        font-size: row.heading ? 22px : 18px;
+                                        font-family: row.heading ? "Archivo" : "PT Sans";
+                                        edited => { root.edit(i,self.text); }
+                                        changed has-focus => { if !self.has-focus { root.flush-soon(); } }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                if root.listing: Rectangle { height: 1px; background: Theme.line; }
+                HorizontalLayout { spacing: 8px;
+                    if root.listing: Action { label: "Back to Current Note"; glyph: @image-url("../assets/icons/icon_back.svg"); enabled: !root.busy; clicked => { root.navigate(root.note-id); } }
+                    if !root.listing: Action { label: "Undo"; glyph: @image-url("../assets/icons/icon_undo.svg"); enabled: root.can-undo && !root.busy; clicked => { root.history-step(false); } }
+                    if !root.listing: Action { label: "Redo"; glyph: @image-url("../assets/icons/icon_redo.svg"); enabled: root.can-redo && !root.busy; clicked => { root.history-step(true); } }
+                    Rectangle { horizontal-stretch: 1; }
+                    if root.status == "Saved on this device": Image { source: @image-url("../assets/icons/icon_saved.svg"); width: 20px; image-fit: contain; colorize: Theme.success; }
+                    Text { text: root.listing && !root.in-trash && root.status == "Saved on this device" ?
+                        (root.query != "" ? root.notes.length + (root.notes.length == 1 ? " matching note" : " matching notes") :
+                        root.notes.length + (root.notes.length == 1 ? " note" : " notes") + " saved on this device") : root.status;
+                        color: root.status == "Saved on this device" ? Theme.success : Theme.support; vertical-alignment: center; wrap: word-wrap; }
+                    if !root.listing: Text { color: Theme.ink; text: root.count + (root.count == 1 ? " word" : " words"); vertical-alignment: center; }
+                }
+            }
+        }
+    }
+}
+
+fn update(editor: &Editor) {
+    let body = editor.get_body();
+    let mut lines: Vec<_> = notey_core::blocks(&body)
+        .into_iter()
+        .map(|b| Line {
+            start: b.start,
+            end: b.end,
+            marker: b.marker,
+            done: b.done,
+            heading: b.heading,
+            ..Default::default()
+        })
+        .collect();
+    let mut count = 0;
+    for line in &mut lines {
+        let text = &body[line.start as usize..line.end as usize];
+        count += text.split_whitespace().count();
+        line.content = text.into();
+        if line.done && !text.trim().is_empty() {
+            let mut escaped = String::from("~~");
+            for c in text.trim().chars() {
+                if c.is_ascii_punctuation() {
+                    escaped.push('\\');
+                }
+                escaped.push(c);
+            }
+            escaped.push_str("~~");
+            line.struck = slint::StyledText::from_markdown(&escaped)
+                .unwrap_or_else(|_| slint::StyledText::from_plain_text(text));
+        }
+    }
+    editor.set_count(count as i32);
+    let rows = editor.get_rows();
+    if rows.row_count() == lines.len() {
+        for (i, line) in lines.into_iter().enumerate() {
+            if rows.row_data(i).as_ref() != Some(&line) {
+                rows.set_row_data(i, line);
+            }
+        }
+    } else {
+        editor.set_rows(ModelRc::new(VecModel::from(lines)));
+    }
+    editor.set_rendered_source(body);
+}
+
+fn apply_edit(ui: &Editor, source: String) {
+    let size = source.chars().count();
+    if size > 2_000_000 {
+        ui.set_edit_warning("Two million character limit reached".into());
+        ui.set_rows(Default::default());
+    } else {
+        ui.set_edit_warning(
+            if size > 200_000 {
+                "Large note · Editing may slow down"
+            } else {
+                ""
+            }
+            .into(),
+        );
+        ui.set_body(source.into());
+    }
+    update(ui);
+}
+
+fn editor() -> Result<Editor, slint::PlatformError> {
+    let ui = Editor::new()?;
+    let weak = ui.as_weak();
+    ui.on_valid_title(move |text| {
+        let valid = text.chars().count() <= 200 && !text.contains(['\n', '\r']);
+        if let Some(ui) = weak.upgrade() {
+            ui.set_edit_warning(
+                if valid {
+                    ""
+                } else {
+                    "Use one line of up to 200 characters"
+                }
+                .into(),
+            );
+        }
+        valid
+    });
+    let weak = ui.as_weak();
+    ui.on_refresh(move || {
+        if let Some(ui) = weak.upgrade()
+            && ui.get_rendered_source() != ui.get_body()
+        {
+            update(&ui);
+        }
+    });
+    let weak = ui.as_weak();
+    ui.on_edit(move |index, text| {
+        if let Some(ui) = weak.upgrade()
+            && ui.get_body() == ui.get_rendered_source()
+            && let Some(line) = ui.get_rows().row_data(index as usize)
+        {
+            let mut source = ui.get_body().to_string();
+            source.replace_range(line.start as usize..line.end as usize, &text);
+            // A plain single-line edit cannot change Markdown structure without a marker.
+            if index == 0
+                && ui.get_rows().row_count() == 1
+                && line.marker < 0
+                && !line.heading
+                && !source.contains(['\n', '\r'])
+                && source.starts_with(char::is_alphanumeric)
+                && source.chars().count() <= 200_000
+            {
+                let mut row = line;
+                row.end = source.len() as i32;
+                row.content = source.clone().into();
+                ui.set_count(source.split_whitespace().count() as i32);
+                ui.get_rows().set_row_data(0, row);
+                ui.set_rendered_source(source.clone().into());
+                ui.set_body(source.into());
+                ui.set_edit_warning("".into());
+                return;
+            }
+            apply_edit(&ui, source);
+        }
+    });
+    let weak = ui.as_weak();
+    ui.on_add(move |heading| {
+        if let Some(ui) = weak.upgrade() {
+            let mut source = ui.get_body().to_string();
+            if !source.is_empty() && !source.ends_with('\n') {
+                source.push('\n');
+            }
+            source.push_str(if heading { "# " } else { "- [ ] " });
+            apply_edit(&ui, source);
+        }
+    });
+    let weak = ui.as_weak();
+    ui.on_toggle(move |position| {
+        if let Some(ui) = weak.upgrade() {
+            if ui.get_body() == ui.get_rendered_source()
+                && let Some(body) = notey_core::toggle(&ui.get_body(), position as usize)
+            {
+                ui.set_body(body.into());
+            }
+            update(&ui);
+        }
+    });
+    Ok(ui)
+}
+
+// Appearance belongs to the desktop user, independent of the notes and their backups.
+fn configure_theme(ui: &Editor, directory: std::path::PathBuf) {
+    let path = directory.join("appearance");
+    match std::fs::read_to_string(&path) {
+        Ok(value) => ui.set_dark(value.trim() == "dark"),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => ui.set_dark(false),
+        Err(_) => ui.set_theme_error("Could not read the appearance setting.".into()),
+    }
+    let weak = ui.as_weak();
+    ui.on_toggle_theme(move || {
+        let Some(ui) = weak.upgrade() else { return };
+        let dark = !ui.get_dark();
+        ui.set_dark(dark);
+        let result = std::fs::create_dir_all(&directory)
+            .and_then(|_| std::fs::write(&path, if dark { "dark" } else { "light" }));
+        ui.set_theme_error(
+            if result.is_ok() {
+                ""
+            } else {
+                "Theme changed for this session only. Could not save the setting."
+            }
+            .into(),
+        );
+    });
+}
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let ui = editor()?;
+    let config = std::env::var_os(if cfg!(windows) {
+        "APPDATA"
+    } else {
+        "XDG_CONFIG_HOME"
+    })
+    .filter(|v| !v.is_empty())
+    .map(std::path::PathBuf::from)
+    .or_else(|| std::env::var_os("HOME").map(|v| std::path::PathBuf::from(v).join(".config")))
+    .ok_or("Cannot locate desktop settings directory")?;
+    configure_theme(&ui, config.join("notey"));
+    if std::env::args().any(|arg| arg == "--large") {
+        ui.set_body(
+            "A line of sample text for the editor.  \n"
+                .repeat(500)
+                .into(),
+        );
+    } else {
+        let draft =
+            notey_core::vault::Draft::open_editor(&storage::default_path()?, std::env::consts::OS)?;
+        storage::attach(&ui, draft);
+    }
+    update(&ui);
+    Ok(ui.run()?)
+}
+
+#[test]
+fn editor_smoke() {
+    use slint::Model;
+    i_slint_backend_testing::init_no_event_loop();
+    let ui = editor().unwrap();
+    ui.window().set_size(slint::LogicalSize::new(899., 700.));
+    ui.invoke_add(true);
+    assert!(ui.get_rows().row_data(0).unwrap().heading);
+    ui.window().set_size(slint::LogicalSize::new(900., 700.));
+    ui.invoke_edit(0, "Title".into());
+    assert_eq!(ui.get_body().as_str(), "# Title");
+    ui.invoke_add(false);
+    assert_eq!(ui.get_rows().row_data(1).unwrap().marker, 10);
+    ui.invoke_edit(1, "Buy tea".into());
+    assert_eq!(ui.get_body().as_str(), "# Title\n- [ ] Buy tea");
+    assert!(!ui.invoke_valid_title("a".repeat(201).into()));
+    let before = ui.get_body();
+    apply_edit(&ui, "a".repeat(2_000_001));
+    assert_eq!(ui.get_body(), before);
+    let body = "a".repeat(19992) + "\n- [ ] x";
+    ui.set_body(body.into());
+    update(&ui);
+    assert_eq!(ui.get_count(), 2);
+    assert_eq!(ui.get_rows().row_count(), 2);
+    ui.invoke_toggle(19995);
+    assert!(ui.get_body().ends_with("- [x] x"));
+    ui.set_body("- [ ] new".into());
+    ui.invoke_toggle(2);
+    assert_eq!(ui.get_body().as_str(), "- [ ] new");
+}
+
+#[test]
+fn desktop_autosave_and_immediate_close() {
+    use i_slint_backend_testing::mock_elapsed_time;
+    use std::{fs, time::Duration};
+    i_slint_backend_testing::init_no_event_loop();
+    let temp = tempfile::tempdir().unwrap();
+    let draft = notey_core::vault::Draft::open(temp.path(), "test").unwrap();
+    let path = fs::read_dir(temp.path().join("notes"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    let ui = editor().unwrap();
+    storage::attach(&ui, draft);
+    ui.show().unwrap();
+    let wait_saved = || {
+        for _ in 0..100 {
+            slint::platform::update_timers_and_animations();
+            if ui.get_status().contains("Saved") {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+            mock_elapsed_time(Duration::from_millis(65));
+        }
+        panic!("save timed out · {}", ui.get_status());
+    };
+    ui.set_body("first".into());
+    mock_elapsed_time(Duration::from_millis(1));
+    slint::platform::update_timers_and_animations();
+    assert!(ui.get_status().contains("Saving"), "{}", ui.get_status());
+    mock_elapsed_time(Duration::from_millis(351));
+    wait_saved();
+    assert_eq!(fs::read_to_string(&path).unwrap(), "first");
+    ui.set_body("last edit 📝".into());
+    ui.window()
+        .dispatch_event(slint::platform::WindowEvent::CloseRequested);
+    assert_eq!(fs::read_to_string(&path).unwrap(), "last edit 📝");
+    ui.show().unwrap();
+    fs::write(&path, "external edit").unwrap();
+    ui.set_body("unfinished".into());
+    ui.invoke_queue_save();
+    ui.window()
+        .dispatch_event(slint::platform::WindowEvent::CloseRequested);
+    assert!(ui.get_status().contains("Save error"));
+    assert!(ui.window().is_visible());
+    assert_eq!(fs::read_to_string(&path).unwrap(), "external edit");
+    fs::write(&path, "last edit 📝").unwrap();
+    mock_elapsed_time(Duration::from_secs(1));
+    wait_saved();
+    assert_eq!(fs::read_to_string(path).unwrap(), "unfinished");
+    ui.hide().unwrap();
+}
+
+#[test]
+fn switch_before_debounce_and_recover_failed_switch() {
+    use slint::Model;
+    use std::time::Duration;
+    i_slint_backend_testing::init_no_event_loop();
+    let temp = tempfile::tempdir().unwrap();
+    let draft = notey_core::vault::Draft::open(temp.path(), "test").unwrap();
+    let ui = editor().unwrap();
+    storage::attach(&ui, draft);
+    ui.show().unwrap();
+    let wait_navigation = || {
+        for _ in 0..150 {
+            i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(65));
+            slint::platform::update_timers_and_animations();
+            if !ui.get_busy() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        panic!("switch timed out");
+    };
+    let go = |target| {
+        ui.invoke_navigate(target);
+        wait_navigation();
+    };
+    let first = ui.get_note_id();
+    ui.set_heading("First".into());
+    ui.set_body("earlier".into());
+    ui.invoke_queue_save();
+    i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(351));
+    slint::platform::update_timers_and_animations();
+    // Queue navigation before the next poll can apply the earlier save reply.
+    ui.set_body("one".into());
+    ui.invoke_navigate("".into());
+    ui.window()
+        .dispatch_event(slint::platform::WindowEvent::CloseRequested);
+    assert!(ui.window().is_visible());
+    assert!(ui.get_busy());
+    wait_navigation();
+    assert_ne!(ui.get_note_id(), first);
+    assert!(ui.get_body().is_empty());
+    ui.set_heading("Second".into());
+    ui.set_body("two".into());
+    ui.invoke_history_step(false);
+    assert_eq!(ui.get_body(), "");
+    ui.invoke_history_step(true);
+    assert_eq!(ui.get_body(), "two");
+    go("list".into());
+    assert_eq!(ui.get_notes().row_count(), 2);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let folder = temp.path().join("meta");
+        let permissions = folder.metadata().unwrap().permissions();
+        std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o500)).unwrap();
+        // Root can bypass permissions. Only exercise this path when writes really fail.
+        if tempfile::NamedTempFile::new_in(&folder).is_err() {
+            let second = ui.get_note_id();
+            go(format!("move:{second}").into());
+            assert!(
+                ui.get_status().contains("Operation failed"),
+                "{}",
+                ui.get_status()
+            );
+            assert_eq!(ui.get_note_id(), first);
+            assert_eq!(ui.get_body(), "one");
+        }
+        std::fs::set_permissions(&folder, permissions).unwrap();
+        go("list".into());
+    }
+    go("search:one".into());
+    assert_eq!(ui.get_notes().row_count(), 1);
+    go("search:missing".into());
+    assert_eq!(ui.get_notes().row_count(), 0);
+    go("list".into());
+    go(format!("move:{first}").into());
+    assert_eq!(ui.get_notes().row_count(), 1);
+    go("trash".into());
+    assert_eq!(ui.get_notes().row_data(0).unwrap().id, first);
+    go(format!("restore:{first}").into());
+    assert_eq!(ui.get_notes().row_count(), 0);
+    let backup = temp.path().join("backup.zip");
+    go(format!("zip:{}", backup.display()).into());
+    assert!(std::fs::metadata(backup).unwrap().len() > 0);
+    go(first.clone());
+    assert!(!ui.get_can_undo());
+    assert_eq!(ui.get_heading(), "First");
+    assert_eq!(ui.get_body(), "one");
+    let path = temp.path().join(format!("notes/{first}.md"));
+    std::fs::write(&path, "external").unwrap();
+    ui.set_body("unsaved".into());
+    go("".into());
+    assert_eq!(ui.get_note_id(), first);
+    assert_eq!(ui.get_body(), "unsaved");
+    assert!(ui.get_status().contains("Save error"));
+    assert_eq!(std::fs::read_to_string(path).unwrap(), "external");
+    ui.hide().unwrap();
+}
+
+#[test]
+fn theme_survives_reopening_and_leaves_source_intact() {
+    i_slint_backend_testing::init_no_event_loop();
+    let settings = tempfile::tempdir().unwrap();
+    for expected in [false, true, false] {
+        let ui = editor().unwrap();
+        configure_theme(&ui, settings.path().into());
+        assert_eq!(ui.get_dark(), expected);
+        ui.set_body("# Notes\n- [x] Tea".into());
+        ui.invoke_toggle_theme();
+        assert_eq!(ui.get_dark(), !expected);
+        assert_eq!(ui.get_body(), "# Notes\n- [x] Tea");
+        assert!(ui.get_theme_error().is_empty());
+    }
+}

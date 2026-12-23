@@ -1,0 +1,21 @@
+[package]
+name = "notey-ffi"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+thiserror = "2"
+notey-core = { path = "../core" }
+uniffi = "0.29.4"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[features]
+cli = ["uniffi/cli"]
+
+[[bin]]
+name = "uniffi-bindgen"
+path = "src/bindgen.rs"
+required-features = ["cli"]

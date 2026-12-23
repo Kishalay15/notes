@@ -1,0 +1,42 @@
+# Build outputs
+/m0/target/
+/m0/android/.gradle/
+/m0/android/.kotlin/
+/m0/android/build/
+/m0/android/app/build/
+/m0/android/local.properties
+
+# Secrets & signing
+*.jks
+*.keystore
+*.p12
+client_secret*.json
+.env
+/.aws/
+
+# Local handoff archives
+/*.zip
+
+# Local agent, planning, graph, design & review files
+/.agents/
+/.claude/
+/.codex/
+/docs/
+/graphify-out/
+/notey-pre-development/
+/releases/
+/stitch_simple_office_notes_app/
+/ui-ideas-random/
+/m0/ui-review/
+/m0/REPAIR-REPORT.md
+/m0/README.md
+/AGENTS.md
+/CLAUDE.md
+/RESUME.md
+/UI-CURRENT-M1.md
+/UI-HANDOFF.md
+/plan.md
+
+# OS / editor noise
+.DS_Store
+Thumbs.db

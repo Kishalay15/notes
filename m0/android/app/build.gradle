@@ -1,0 +1,80 @@
+plugins {
+    id 'com.android.application' version '8.7.3'
+    id 'org.jetbrains.kotlin.android' version '2.0.21'
+    id 'org.jetbrains.kotlin.plugin.compose' version '2.0.21'
+}
+android {
+    namespace 'dev.notey'
+    compileSdk 35
+    ndkVersion "27.2.12479018"
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+    sourceSets.main.java.srcDir("build/generated/notey/kotlin")
+    sourceSets.main.jniLibs.srcDir("build/generated/notey/jni")
+    defaultConfig {
+        applicationId 'dev.kishalay.notey'
+        manifestPlaceholders = [noteyName: 'Notey']
+        minSdk 26
+        ndk { abiFilters "arm64-v8a", "x86_64" }
+        targetSdk 35
+        versionCode 1
+        versionName '0.1.0-beta.1'
+    }
+    signingConfigs {
+        release {
+            def dir = new File(System.getProperty('user.home'), '.local/share/notey-signing')
+            def password = new File(dir, 'password')
+            storeFile = new File(dir, 'release.p12')
+            storeType = 'PKCS12'
+            keyAlias = 'notey'
+            if (password.isFile()) {
+                storePassword = password.text.trim()
+                keyPassword = storePassword
+            }
+        }
+    }
+    buildTypes {
+        debug {
+            if (project.hasProperty('noteyReview')) {
+                manifestPlaceholders = [noteyName: 'Notey Review']
+            }
+        }
+        release {
+            signingConfig signingConfigs.release
+        }
+    }
+    buildFeatures { compose true }
+}
+androidComponents {
+    onVariants(selector().withBuildType('debug')) { variant ->
+        def id = 'dev.notey.prototype'
+        if (project.hasProperty('noteyReview')) id += '.review'
+        else if (project.hasProperty('noteyTestId')) id += '.smoke'
+        variant.applicationId.set(id)
+    }
+}
+dependencies {
+    testImplementation 'junit:junit:4.13.2'
+    testImplementation 'org.jetbrains.kotlinx:kotlinx-coroutines-test:1.9.0'
+    implementation 'net.java.dev.jna:jna:5.17.0@aar'
+    implementation 'androidx.activity:activity-compose:1.9.3'
+    implementation 'androidx.compose.material3:material3:1.3.1'
+}
+
+def generateNotey = tasks.register('generateNotey', Exec) {
+    workingDir rootProject.projectDir.parentFile
+    commandLine 'bash', 'tools/android-core.sh'
+    inputs.files(fileTree('../../core/src'), fileTree('../../ffi/src'), '../../Cargo.lock',
+                 '../../tools/android-core.sh', '../../ffi/Cargo.toml', '../../core/Cargo.toml')
+    outputs.dir layout.buildDirectory.dir('generated/notey')
+}
+tasks.named('preBuild').configure { dependsOn(generateNotey) }
+tasks.matching { it.name == 'preReleaseBuild' }.configureEach {
+    doFirst {
+        if (!android.signingConfigs.release.storePassword) {
+            throw new GradleException('Missing Notey signing password in ~/.local/share/notey-signing/password')
+        }
+    }
+}
