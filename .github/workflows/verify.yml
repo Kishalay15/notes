@@ -2,6 +2,9 @@ name: Verify Notey
 on: [push, pull_request]
 permissions:
   contents: read
+defaults:
+  run:
+    working-directory: m0
 jobs:
   native:
     strategy:
