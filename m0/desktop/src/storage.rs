@@ -457,7 +457,10 @@ pub fn attach(ui: &Editor, mut draft: Draft) {
             .map_err(|_| io::Error::other("Storage worker stopped"))
             .and_then(|_| done.recv().map_err(io::Error::other)?);
         match result {
-            Ok(()) => CloseRequestResponse::HideWindow,
+            Ok(()) => {
+                ui.invoke_closing();
+                CloseRequestResponse::HideWindow
+            }
             Err(err) => {
                 ui.set_status(format!("Save error · {err} · Window kept open · Retrying").into());
                 retry_close(Duration::from_secs(1));
