@@ -1,5 +1,5 @@
 //! Source-preserving Markdown blocks. Never serialize the preview back into a note.
-use pulldown_cmark::{Event, Options, Parser, Tag};
+use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
 
 #[derive(Debug, PartialEq)]
 pub struct Row<'a> {
@@ -139,4 +139,144 @@ pub fn blocks(body: &str) -> Vec<Block> {
         last.end = body.len() as i32;
     }
     lines
+}
+
+/// Canonical inline Markdown for showing one block, one paragraph per line. `None` when plain text looks the same.
+/// Everything outside the supported subset is escaped, so it shows as typed.
+pub fn display_markdown(text: &str, done: bool) -> Option<String> {
+    let mut styled = done && !text.trim().is_empty();
+    let mut lines = vec![];
+    let rows = preview(text);
+    for (line, code) in text.lines().zip(rows.iter().map(|r| r.code)) {
+        let trimmed = line.trim();
+        let rule = trimmed.len() >= 3
+            && ["-", "*", "_"]
+                .iter()
+                .any(|c| trimmed.replace(c, "").is_empty());
+        let mut out = String::new();
+        if code {
+            styled = true;
+            if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
+                continue;
+            }
+            push_code(&mut out, line);
+        } else if rule {
+            styled = true;
+            out.push_str(&"─".repeat(24));
+        } else {
+            let (indent, marker) = edit::list_marker(line).unwrap_or_default();
+            let mut content = &line[indent + marker.len()..];
+            out.push_str(&"\u{a0}".repeat(indent));
+            if let Some(quote) = content.strip_prefix('>') {
+                styled = true;
+                out.push_str("│ ");
+                content = quote.trim_start();
+            } else if marker.len() == 2 {
+                styled = true;
+                out.push_str("• ");
+            } else {
+                push_escaped(&mut out, marker);
+            }
+            styled |= push_inline(&mut out, content, done);
+        }
+        if done && !trimmed.is_empty() {
+            out = format!("~~{}~~", out.trim());
+        }
+        // An empty paragraph would vanish.
+        lines.push(if out.trim_matches(' ').is_empty() {
+            "\u{a0}".into()
+        } else {
+            out
+        });
+    }
+    styled.then(|| lines.join("\n\n"))
+}
+
+fn push_escaped(out: &mut String, text: &str) {
+    for c in text.chars() {
+        if c.is_ascii_punctuation() {
+            out.push('\\');
+        }
+        out.push(c);
+    }
+}
+
+fn push_code(out: &mut String, text: &str) {
+    if text.trim().is_empty() {
+        return;
+    }
+    let longest = text.split(|c| c != '`').map(str::len).max().unwrap_or(0);
+    let fence = "`".repeat(longest + 1);
+    out.push_str(&format!("{fence} {} {fence}", text.replace(' ', "\u{a0}")));
+}
+
+/// Returns whether any styling was found.
+fn push_inline(out: &mut String, text: &str, done: bool) -> bool {
+    let mut styled = false;
+    let mut link = None;
+    // A leading dot keeps the line a paragraph, so it cannot turn into another block.
+    let source = format!(".{text}");
+    for (event, range) in Parser::new_ext(&source, Options::ENABLE_STRIKETHROUGH).into_offset_iter()
+    {
+        let mark = match event {
+            Event::Start(Tag::Strong) | Event::End(TagEnd::Strong) => "**",
+            Event::Start(Tag::Emphasis) | Event::End(TagEnd::Emphasis) => "*",
+            Event::Start(Tag::Strikethrough) | Event::End(TagEnd::Strikethrough) => {
+                if done {
+                    ""
+                } else {
+                    "~~"
+                }
+            }
+            Event::Start(Tag::Link { dest_url, .. }) => {
+                // Notes can be imported, so only open addresses that are safe to hand to the system.
+                let url = dest_url.to_ascii_lowercase();
+                let safe = ["https://", "http://", "mailto:"]
+                    .iter()
+                    .any(|p| url.starts_with(p));
+                if safe && !dest_url.contains(['<', '>', '\\']) {
+                    link = Some(dest_url);
+                    out.push('[');
+                    styled = true;
+                }
+                continue;
+            }
+            Event::End(TagEnd::Link) => {
+                if let Some(url) = link.take() {
+                    out.push_str(&format!("](<{url}>)"));
+                }
+                continue;
+            }
+            Event::Code(code) => {
+                push_code(out, &code);
+                styled = true;
+                continue;
+            }
+            Event::Text(t) if range.start == 0 => {
+                push_escaped(out, &t[1..]);
+                continue;
+            }
+            Event::Text(t) | Event::InlineHtml(t) | Event::Html(t) => {
+                push_escaped(out, &t);
+                continue;
+            }
+            _ => continue,
+        };
+        out.push_str(mark);
+        styled = true;
+    }
+    styled
+}
+
+#[test]
+fn display_shows_the_subset_and_escapes_the_rest() {
+    let show = |s| display_markdown(s, false);
+    assert_eq!(show("plain 1. <b>"), None);
+    assert_eq!(show("__a__ _b_").unwrap(), "**a** *b*");
+    assert_eq!(show("- a\n\n> *q*").unwrap(), "• a\n\n\u{a0}\n\n│ *q*");
+    assert_eq!(show("**a** <u>").unwrap(), "**a** \\<u\\>");
+    assert_eq!(show("```\na  b\n```").unwrap(), "` a\u{a0}\u{a0}b `");
+    assert_eq!(show("[a](https://x.y)").unwrap(), "[a](<https://x.y>)");
+    assert_eq!(show("[a](file:///etc)"), None);
+    assert_eq!(display_markdown("a ~~b~~", true).unwrap(), "~~a b~~");
 }

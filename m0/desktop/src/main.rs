@@ -6,6 +6,7 @@ slint::slint! {
     import { ScrollView } from "std-widgets.slint";
     import "../assets/fonts/pixelify.ttf";
     import "../assets/fonts/jetbrains_mono.ttf";
+    import "../assets/fonts/jetbrains_mono_bold.ttf";
     global Theme {
         in-out property <bool> dark;
         out property <color> on-primary: dark ? #1d2021 : #fbf1c7;
@@ -120,7 +121,7 @@ slint::slint! {
         }
     }
     export struct NoteItem { id: string, heading: string, excerpt: string, date: string }
-    export struct Line { content: string, struck: styled-text, start: int, end: int, marker: int, done: bool, heading: bool, code: bool }
+    export struct Line { content: string, start: int, end: int, marker: int, done: bool, heading: bool }
     export component Editor inherits Window {
         title: "Notey";
         in-out property <bool> dark <=> Theme.dark;
@@ -162,6 +163,9 @@ slint::slint! {
         in-out property <int> caret-anchor;
         in-out property <int> caret;
         callback move-caret(int);
+        pure callback shown(string, bool) -> styled-text;
+        // While held, clicks pass through the fields to the links below them.
+        property <bool> ctrl;
         // Card that takes focus when the list appears.
         property <int> card: -1;
         // Above zero sends focus to the search box.
@@ -202,6 +206,8 @@ slint::slint! {
         default-font-size: 16px;
         icon: @image-url("../assets/logo.png");
         keys := FocusScope {
+        capture-key-pressed(e) => { if e.text == Key.Control { root.ctrl = true; } return reject; }
+        capture-key-released(e) => { if e.text == Key.Control { root.ctrl = false; } return reject; }
         key-pressed(e) => { root.app-key(e) }
         VerticalLayout {
             x: 0px; y: 0px; width: root.width; height: root.height;
@@ -388,15 +394,20 @@ slint::slint! {
                                 spacing: 16px;
                                 if row.marker >= 0: VerticalLayout { alignment: start; TaskBox { checked: row.done; label: row.content; enabled: !root.busy; toggled => { root.toggle(row.marker); } } }
                                 Rectangle {
-                                    horizontal-stretch: 1; min-height: max(root.rows.length == 1 && row.marker < 0 && !row.heading ? 360px : 32px,field.preferred-height);
-                                    if row.done && !field.has-focus: StyledText {
-                                        text: row.struck; default-font-size: 17px; default-color: Theme.support;
+                                    horizontal-stretch: 1; min-height: max(root.rows.length == 1 && row.marker < 0 && !row.heading ? 360px : 32px,field.has-focus ? field.preferred-height : view.preferred-height);
+                                    view := StyledText {
+                                        visible: !field.has-focus;
+                                        text: field.has-focus ? @markdown("") : root.shown(row.content, row.done);
+                                        default-font-size: field.font-size; default-font-family: field.font-family;
+                                        default-color: field.ink; link-color: Theme.success;
                                         width: parent.width; y: 0px;
+                                        link-clicked(url) => { root.ctrl = false; Platform.open-url(url); }
                                     }
                                     field := TextInput {
-                                        width: parent.width; height: parent.height; text: row.content; wrap: word-wrap; single-line: false; enabled: !root.busy;
+                                        width: parent.width; height: parent.height; text: row.content; wrap: word-wrap; single-line: false; enabled: !root.busy && (self.has-focus || !root.ctrl || root.caret-row == i);
                                         vertical-alignment: top;
-                                        color: row.done && !self.has-focus ? transparent : row.done ? Theme.support : row.heading ? Theme.success : Theme.ink;
+                                        property <color> ink: row.done ? Theme.support : row.heading ? Theme.success : Theme.ink;
+                                        color: self.has-focus ? self.ink : transparent;
                                         font-size: row.heading ? 20px : 17px;
                                         font-family: row.heading ? "Pixelify Sans" : "JetBrains Mono";
                                         font-weight: row.heading ? 600 : 400;
@@ -430,9 +441,9 @@ slint::slint! {
                                         }
                                         init => {
                                             if root.caret-row == i {
-                                                root.caret-row = -1;
                                                 self.focus();
                                                 self.set-selection-offsets(root.caret-anchor, root.caret);
+                                                root.caret-row = -1;
                                             }
                                         }
                                         edited => { root.edit(i,self.text,self.cursor-position-byte-offset); }
@@ -472,7 +483,7 @@ fn update(editor: &Editor) {
             marker: b.marker,
             done: b.done,
             heading: b.heading,
-            ..Default::default()
+            content: Default::default(),
         })
         .collect();
     let mut count = 0;
@@ -480,18 +491,6 @@ fn update(editor: &Editor) {
         let text = &body[line.start as usize..line.end as usize];
         count += text.split_whitespace().count();
         line.content = text.into();
-        if line.done && !text.trim().is_empty() {
-            let mut escaped = String::from("~~");
-            for c in text.trim().chars() {
-                if c.is_ascii_punctuation() {
-                    escaped.push('\\');
-                }
-                escaped.push(c);
-            }
-            escaped.push_str("~~");
-            line.struck = slint::StyledText::from_markdown(&escaped)
-                .unwrap_or_else(|_| slint::StyledText::from_plain_text(text));
-        }
     }
     editor.set_count(count as i32);
     let rows = editor.get_rows();
@@ -723,6 +722,11 @@ fn editor() -> Result<Editor, slint::PlatformError> {
             source.push_str(if heading { "# " } else { "- [ ] " });
             apply_edit(&ui, source);
         }
+    });
+    ui.on_shown(|text, done| {
+        notey_core::display_markdown(&text, done)
+            .and_then(|m| slint::StyledText::from_markdown(&m).ok())
+            .unwrap_or_else(|| slint::StyledText::from_plain_text(&text))
     });
     let weak = ui.as_weak();
     ui.on_move_caret(move |to| {
@@ -1138,6 +1142,25 @@ fn shortcuts_format_the_selection_and_keep_the_caret() {
     press(&[], &key(Key::Backspace));
     press(&[], "z");
     assert_eq!(body(), "za");
+
+    // A click on formatted text starts editing it. The test backend cannot find links.
+    ui.window().set_size(slint::LogicalSize::new(900., 700.));
+    ui.set_body("**site**\n# T".into());
+    tick();
+    press(&[], &key(Key::DownArrow));
+    let position = slint::LogicalPosition::new(110., 306.);
+    let button = slint::platform::PointerEventButton::Left;
+    ui.window()
+        .dispatch_event(WindowEvent::PointerPressed { position, button });
+    ui.window()
+        .dispatch_event(WindowEvent::PointerReleased { position, button });
+    tick();
+    press(&[], "q");
+    assert!(
+        body().ends_with("\n# T") && body().contains('q'),
+        "{}",
+        body()
+    );
 
     let wait = || {
         for _ in 0..200 {
