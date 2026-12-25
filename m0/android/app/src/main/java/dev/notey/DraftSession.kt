@@ -247,7 +247,7 @@ object DraftSession {
         }
     }
 
-    fun move(to: TextRange) { caret = to }
+    fun move(to: TextRange?) { caret = to }
 
     fun edit(noteId: String, text: String, at: TextRange? = null) {
         if (noteId != id) return
