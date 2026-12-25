@@ -152,6 +152,7 @@ private fun Notey(dark:Boolean, changeTheme:(Boolean)->Unit) {
                     OutlinedTextField(session.query,session::search,Modifier.fillMaxWidth(),
                         shape=frame,colors=OutlinedTextFieldDefaults.colors(focusedContainerColor=paper,unfocusedContainerColor=paper),enabled=session.ready,singleLine=true,
                         leadingIcon={ Icon(painterResource(R.drawable.icon_search),null,Modifier.size(24.dp)) },
+                        trailingIcon={ FindByDate() },
                         placeholder={ Text("Type a title, word or date...") })
                     Spacer(Modifier.height(16.dp))
                     LibraryActions()
@@ -243,6 +244,27 @@ private fun displayDate(value:String,trash:Boolean):String {
 private val words = Regex("""\S+""")
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
+private fun DayPicker(day:String,confirm:String,close:()->Unit,pick:(String)->Unit) {
+    val state=rememberDatePickerState(initialSelectedDateMillis=dayMillis(day))
+    DatePickerDialog(close,shape=frame,
+        dismissButton={ TextButton(close) { Text("Cancel") } },
+        confirmButton={ TextButton({
+            state.selectedDateMillis?.let { pick(millisDay(it)) }
+            close()
+        }) { Text(confirm) } }) { DatePicker(state) }
+}
+
+@Composable
+private fun FindByDate() {
+    var picking by remember { mutableStateOf(false) }
+    IconButton({ picking=true },enabled=session.ready) {
+        Icon(painterResource(R.drawable.icon_calendar),"Find notes by date",Modifier.size(24.dp))
+    }
+    // Search reads "25 Dec 2026" but not the weekday before it.
+    if(picking) DayPicker(LocalDate.now().toString(),"Find notes",{ picking=false }) { session.search(dayLabel(it).substringAfter(", ")) }
+}
+
+@Composable
 private fun DiaryDate(id:String) {
     var picking by remember(id) { mutableStateOf(false) }
     Row(Modifier.clickable(enabled=session.ready,onClickLabel="Change date",role=Role.Button) { picking=true }
@@ -250,15 +272,7 @@ private fun DiaryDate(id:String) {
         Icon(painterResource(R.drawable.icon_calendar),null,Modifier.size(20.dp),tint=muted)
         Text(dayLabel(session.date),style=caption)
     }
-    if(picking) {
-        val state=rememberDatePickerState(initialSelectedDateMillis=dayMillis(session.date))
-        DatePickerDialog({ picking=false },shape=frame,
-            dismissButton={ TextButton({ picking=false }) { Text("Cancel") } },
-            confirmButton={ TextButton({
-                state.selectedDateMillis?.let { session.changeDate(id,millisDay(it)) }
-                picking=false
-            }) { Text("Set date") } }) { DatePicker(state) }
-    }
+    if(picking) DayPicker(session.date,"Set date",{ picking=false }) { session.changeDate(id,it) }
 }
 
 /** How a block looks while it isn't being edited. Null when it looks the same as its Markdown. */
