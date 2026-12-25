@@ -44,6 +44,8 @@ pub struct Entry {
     pub title: String,
     pub excerpt: String,
     pub modified: String,
+    /// The day the note belongs to, as `YYYY-MM-DD`.
+    pub date: String,
 }
 
 pub struct Draft {
@@ -176,6 +178,33 @@ impl Draft {
         self.meta["title"].as_str().unwrap_or_default()
     }
 
+    /// A blank note belongs to today until something is written or a day is chosen.
+    pub fn date(&self) -> String {
+        let blank = self.body.is_empty() && self.title().is_empty();
+        if blank && self.meta["entryDate"].is_null() {
+            return day::today().to_string();
+        }
+        day::of(&self.meta)
+    }
+
+    pub fn set_date(&mut self, id: &str, day: &str) -> io::Result<()> {
+        if id != self.id() {
+            return Err(io::Error::other("Stale note write"));
+        }
+        if day::parse(day).is_none() {
+            return Err(io::Error::other("Choose a valid date"));
+        }
+        if read_json(&self.meta_path)? != self.meta {
+            return Err(io::Error::other("Metadata changed outside Notey"));
+        }
+        let mut next = self.meta.clone();
+        next["entryDate"] = day.into();
+        replace(&self.meta_path, &serde_json::to_vec_pretty(&next)?)?;
+        self.meta = next;
+        self.update_index();
+        Ok(())
+    }
+
     pub fn list(&self) -> io::Result<Vec<Entry>> {
         self.entries(false)
     }
@@ -220,6 +249,7 @@ impl Draft {
                 id,
                 title: meta["title"].as_str().unwrap_or_default().into(),
                 excerpt: card_excerpt(&excerpt),
+                date: day::of(&meta),
                 modified: meta[if trash { "deletedAt" } else { "modifiedAt" }]
                     .as_str()
                     .unwrap_or_default()
@@ -280,12 +310,15 @@ impl Draft {
         if body == self.body && title == self.title() && self.meta["contentHash"] == hash(&body) {
             return Ok(());
         }
+        // Read before the text changes: a blank note takes the day it is first written.
+        let date = self.date();
         if body != self.body {
             replace(&self.body_path, body.as_bytes())?;
         }
         self.body = body;
         let mut next = self.meta.clone();
         next["title"] = title.into();
+        next["entryDate"] = date.into();
         if let Some(m) = next.as_object_mut() {
             m.remove("importKey");
         }
@@ -401,7 +434,9 @@ mod tests {
 }
 
 mod catalog;
+mod day;
 mod transfer;
+pub use day::day_label;
 pub use transfer::ImportReport;
 
 mod recovery;
@@ -486,4 +521,70 @@ fn trash_and_restore_keep_the_warm_index() {
             .execute("DELETE FROM warm", [])
             .unwrap();
     }
+}
+
+#[test]
+fn diary_date_lifecycle() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut d = Draft::open(dir.path(), "test").unwrap();
+    let id = d.id().to_owned();
+    let today = day::today().to_string();
+    let hits = |d: &mut Draft, q: &str| d.search(q).unwrap().len();
+
+    // A blank note left from an earlier day takes the day it is written.
+    let mut old = d.meta.clone();
+    old["createdAt"] = "2020-03-05T12:00:00.000Z".into();
+    replace(&d.meta_path, &serde_json::to_vec_pretty(&old).unwrap()).unwrap();
+    d.meta = old;
+    d.save("Dear diary").unwrap();
+    assert_eq!(d.date(), today);
+    assert_eq!(hits(&mut d, "today"), 1);
+
+    // Moving it changes only the date, and later edits keep it.
+    let modified = d.modified().to_owned();
+    d.set_date(&id, "2024-02-29").unwrap();
+    assert_eq!(d.modified(), modified);
+    assert_eq!(hits(&mut d, "today"), 0);
+    d.save("Dear diary, more").unwrap();
+    for q in ["29 Feb", "29/2/2024", "Feb 2024", "diary"] {
+        assert_eq!(hits(&mut d, q), 1, "{q}");
+    }
+    assert_eq!(hits(&mut d, "Feb 2025"), 0);
+    assert_eq!(d.cards().unwrap()[0].date, "2024-02-29");
+    assert_eq!(d.list().unwrap()[0].date, "2024-02-29");
+    assert!(d.set_date(&id, "2024-02-30").is_err());
+    assert!(d.set_date("other", "2024-02-28").is_err());
+
+    // A day chosen before typing is kept.
+    d.select(None).unwrap();
+    let blank = d.id().to_owned();
+    assert_eq!(d.date(), today);
+    d.set_date(&blank, "2023-01-02").unwrap();
+    d.save("Late entry").unwrap();
+    assert_eq!(d.date(), "2023-01-02");
+
+    // Notes from before this feature use the day they were created.
+    let old = json!({"createdAt":"2020-03-05T12:00:00.000Z"});
+    assert_eq!(day::of(&old), "2020-03-05");
+
+    // Backups carry the date.
+    let zip = dir.path().join("backup.zip");
+    fs::write(&zip, d.export_zip().unwrap()).unwrap();
+    let other = tempfile::tempdir().unwrap();
+    let mut e = Draft::open(other.path(), "test").unwrap();
+    assert_eq!(e.import_path("backup.zip", &zip).unwrap().imported, 2);
+    assert_eq!(hits(&mut e, "29 Feb 2024"), 1);
+    assert_eq!(hits(&mut e, "2 Jan 2023"), 1);
+
+    // A damaged date stops the import before anything is added.
+    d.meta["entryDate"] = "soon".into();
+    replace(&d.meta_path, &serde_json::to_vec_pretty(&d.meta).unwrap()).unwrap();
+    fs::write(&zip, d.export_zip().unwrap()).unwrap();
+    let last = tempfile::tempdir().unwrap();
+    let mut f = Draft::open(last.path(), "test").unwrap();
+    assert!(
+        !f.import_path("backup.zip", &zip)
+            .is_ok_and(|r| r.errors.is_empty())
+    );
+    assert_eq!(hits(&mut f, "diary"), 0);
 }

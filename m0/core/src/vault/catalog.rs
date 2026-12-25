@@ -5,8 +5,8 @@ fn insert_note(db: &Connection, id: &str, meta: &Value, body: &str) -> rusqlite:
     let title = meta["title"].as_str().unwrap_or_default();
     let modified = meta["modifiedAt"].as_str().unwrap_or_default();
     let preview = card_excerpt(&body.chars().take(140).collect::<String>());
-    db.prepare_cached("INSERT INTO notes VALUES(?,?,?,?)")?
-        .execute(params![id, title, preview, modified])?;
+    db.prepare_cached("INSERT INTO notes VALUES(?,?,?,?,?)")?
+        .execute(params![id, title, preview, modified, day::of(meta)])?;
     db.prepare_cached("INSERT INTO notes_fts(rowid,title,body) VALUES(?,?,?)")?
         .execute(params![db.last_insert_rowid(), title, body])?;
     Ok(())
@@ -64,7 +64,7 @@ impl Draft {
         tx.execute_batch(
             "PRAGMA user_version=1;
             CREATE TABLE trash_ids(id TEXT PRIMARY KEY);
-            CREATE TABLE notes(id TEXT PRIMARY KEY,title TEXT,preview TEXT,modified TEXT);
+            CREATE TABLE notes(id TEXT PRIMARY KEY,title TEXT,preview TEXT,modified TEXT,day TEXT);
             CREATE VIRTUAL TABLE notes_fts USING fts5(title,body, prefix='2 3');",
         )
         .map_err(io::Error::other)?;
@@ -91,7 +91,9 @@ impl Draft {
         }
         let db = self.catalog.as_ref().unwrap();
         let mut stmt = db
-            .prepare("SELECT id,title,preview,modified FROM notes ORDER BY modified DESC,id DESC")
+            .prepare(
+                "SELECT id,title,preview,modified,day FROM notes ORDER BY modified DESC,id DESC",
+            )
             .map_err(io::Error::other)?;
         let rows = stmt
             .query_map([], |r| {
@@ -100,6 +102,7 @@ impl Draft {
                     title: r.get(1)?,
                     excerpt: r.get(2)?,
                     modified: r.get(3)?,
+                    date: r.get(4)?,
                 })
             })
             .map_err(io::Error::other)?;
@@ -133,18 +136,26 @@ impl Draft {
         }
         self.prepare_search()?;
         let db = self.catalog.as_ref().unwrap();
-        let mut stmt=db.prepare("SELECT n.id,n.title,n.preview,n.modified FROM notes_fts
-            JOIN notes n ON notes_fts.rowid=n.rowid WHERE notes_fts MATCH ? ORDER BY n.modified DESC,n.id DESC")
+        let mut stmt = db
+            .prepare(
+                "SELECT id,title,preview,modified,day FROM notes
+            WHERE rowid IN (SELECT rowid FROM notes_fts WHERE notes_fts MATCH ?) OR day LIKE ?
+            ORDER BY modified DESC,id DESC",
+            )
             .map_err(io::Error::other)?;
         let rows = stmt
-            .query_map([terms.join(" AND ")], |row| {
-                Ok(Entry {
-                    id: row.get(0)?,
-                    title: row.get(1)?,
-                    excerpt: row.get(2)?,
-                    modified: row.get(3)?,
-                })
-            })
+            .query_map(
+                params![terms.join(" AND "), day::pattern(query, day::today())],
+                |row| {
+                    Ok(Entry {
+                        id: row.get(0)?,
+                        title: row.get(1)?,
+                        excerpt: row.get(2)?,
+                        modified: row.get(3)?,
+                        date: row.get(4)?,
+                    })
+                },
+            )
             .map_err(io::Error::other)?;
         rows.collect::<Result<Vec<_>, _>>()
             .map_err(io::Error::other)

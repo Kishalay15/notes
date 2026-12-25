@@ -243,6 +243,10 @@ impl Draft {
                     || !v["labels"]
                         .as_array()
                         .is_some_and(|a| a.len() <= 50 && a.iter().all(Value::is_string))
+                    || !(v["entryDate"].is_null()
+                        || v["entryDate"]
+                            .as_str()
+                            .is_some_and(|d| day::parse(d).is_some()))
                     || ["createdAt", "modifiedAt"].iter().any(|k| {
                         DateTime::parse_from_rfc3339(v[*k].as_str().unwrap_or("")).is_err()
                     })
