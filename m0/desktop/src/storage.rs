@@ -215,19 +215,23 @@ pub fn attach(ui: &Editor, mut draft: Draft) {
     std::thread::spawn(move || {
         if let Err(e) = draft.finish_checks() {
             let _ = results.send((u64::MAX, Ok(Outcome::NavigationError(e))));
-        } else if !draft.problems().is_empty() {
-            let _ = results.send((
-                u64::MAX,
-                Ok(Outcome::Recovery(format!(
-                    "{}\nQuarantine: {}",
-                    draft.problems().join("\n"),
-                    draft.quarantine().display()
-                ))),
-            ));
         }
+        let mut told = 0;
         let mut checked = std::time::Instant::now();
         let daily = Duration::from_secs(86400);
         loop {
+            // Saving can add a notice too, when another program changed the open note.
+            if draft.problems().len() > told {
+                told = draft.problems().len();
+                let _ = results.send((
+                    u64::MAX,
+                    Ok(Outcome::Recovery(format!(
+                        "{}\nQuarantine: {}",
+                        draft.problems().join("\n"),
+                        draft.quarantine().display()
+                    ))),
+                ));
+            }
             let request = match rx.recv_timeout(daily.saturating_sub(checked.elapsed())) {
                 Ok(r) => Some(r),
                 Err(mpsc::RecvTimeoutError::Disconnected) => break,

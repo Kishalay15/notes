@@ -130,6 +130,20 @@ slint::slint! {
     export struct Line { content: string, task: bool, done: bool, heading: bool }
     // Kept apart from the rows: these shift on every key, and a changed row is laid out again.
     export struct Span { start: int, end: int, marker: int }
+    export component StartupError inherits Window {
+        in property <string> message;
+        callback close();
+        title: "Notey";
+        icon: @image-url("../assets/logo.png");
+        background: Theme.workspace;
+        default-font-family: "JetBrains Mono";
+        preferred-width: 520px;
+        VerticalLayout { padding: 24px; spacing: 16px; alignment: center;
+            Label { text: "Notey could not open"; font-size: 24px; color: Theme.primary; }
+            Text { text: root.message; color: Theme.ink; font-size: 16px; wrap: word-wrap; }
+            HorizontalLayout { alignment: end; Action { label: "Close"; glyph: @image-url("../assets/icons/icon_back.svg"); clicked => { root.close(); } } }
+        }
+    }
     export component Editor inherits Window {
         title: "Notey";
         in-out property <bool> dark <=> Theme.dark;
@@ -967,7 +981,28 @@ fn configure_window(ui: &Editor, directory: std::path::PathBuf) {
     });
 }
 
+fn startup_message(error: &(dyn std::error::Error + 'static)) -> String {
+    match error.downcast_ref::<std::io::Error>() {
+        Some(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+            "Notey is already open. Look for its other window.".into()
+        }
+        _ => format!("{error}\n\nYour notes have not been changed."),
+    }
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let Err(error) = run() else { return Ok(()) };
+    let window = StartupError::new()?;
+    window.set_message(startup_message(error.as_ref()).into());
+    let weak = window.as_weak();
+    window.on_close(move || {
+        let _ = weak.upgrade().map(|w| w.hide());
+    });
+    window.run()?;
+    Err(error)
+}
+
+fn run() -> Result<(), Box<dyn std::error::Error>> {
     let ui = editor()?;
     let config = std::env::var_os(if cfg!(windows) {
         "APPDATA"
@@ -993,6 +1028,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     update(&ui);
     Ok(ui.run()?)
+}
+
+#[test]
+fn a_second_launch_explains_itself() {
+    let temp = tempfile::tempdir().unwrap();
+    let _first = notey_core::vault::Draft::open(temp.path(), "test").unwrap();
+    let error = notey_core::vault::Draft::open_editor(temp.path(), "test")
+        .err()
+        .unwrap();
+    assert!(startup_message(&error).contains("already open"));
 }
 
 #[test]
@@ -1065,18 +1110,39 @@ fn desktop_autosave_and_immediate_close() {
         .dispatch_event(slint::platform::WindowEvent::CloseRequested);
     assert_eq!(fs::read_to_string(&path).unwrap(), "last edit 📝");
     ui.show().unwrap();
-    fs::write(&path, "external edit").unwrap();
+    let meta = temp.path().join(format!("meta/{}.json", ui.get_note_id()));
+    let good = fs::read(&meta).unwrap();
+    fs::write(&meta, "{").unwrap();
     ui.set_body("unfinished".into());
     ui.invoke_queue_save();
     ui.window()
         .dispatch_event(slint::platform::WindowEvent::CloseRequested);
     assert!(ui.get_status().contains("Save error"));
     assert!(ui.window().is_visible());
-    assert_eq!(fs::read_to_string(&path).unwrap(), "external edit");
-    fs::write(&path, "last edit 📝").unwrap();
+    assert_eq!(fs::read_to_string(&path).unwrap(), "last edit 📝");
+    fs::write(&meta, good).unwrap();
     mock_elapsed_time(Duration::from_secs(1));
     wait_saved();
-    assert_eq!(fs::read_to_string(path).unwrap(), "unfinished");
+    assert_eq!(fs::read_to_string(&path).unwrap(), "unfinished");
+    // Another program's version is kept, and the window still closes.
+    fs::write(&path, "external edit").unwrap();
+    ui.set_body("mine".into());
+    ui.invoke_queue_save();
+    mock_elapsed_time(Duration::from_millis(351));
+    wait_saved();
+    for _ in 0..100 {
+        if !ui.get_notice().is_empty() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+        mock_elapsed_time(Duration::from_millis(65));
+        slint::platform::update_timers_and_animations();
+    }
+    assert!(ui.get_notice().contains("changed outside"));
+    ui.window()
+        .dispatch_event(slint::platform::WindowEvent::CloseRequested);
+    assert!(!ui.window().is_visible());
+    assert_eq!(fs::read_to_string(path).unwrap(), "mine");
     ui.hide().unwrap();
 }
 
@@ -1187,13 +1253,22 @@ fn switch_before_debounce_and_recover_failed_switch() {
     assert_eq!(ui.get_heading(), "First");
     assert_eq!(ui.get_body(), "one");
     let path = temp.path().join(format!("notes/{first}.md"));
-    std::fs::write(&path, "external").unwrap();
+    let meta = temp.path().join(format!("meta/{first}.json"));
+    let good = std::fs::read(&meta).unwrap();
+    std::fs::write(&meta, "{").unwrap();
     ui.set_body("unsaved".into());
     go("".into());
     assert_eq!(ui.get_note_id(), first);
     assert_eq!(ui.get_body(), "unsaved");
     assert!(ui.get_status().contains("Save error"));
-    assert_eq!(std::fs::read_to_string(path).unwrap(), "external");
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "one");
+    std::fs::write(&meta, good).unwrap();
+    std::fs::write(&path, "external").unwrap();
+    go("".into());
+    assert_ne!(ui.get_note_id(), first);
+    assert_eq!(std::fs::read_to_string(path).unwrap(), "unsaved");
+    go("search:external".into());
+    assert_eq!(ui.get_notes().row_count(), 1);
     ui.hide().unwrap();
 }
 
