@@ -13,14 +13,19 @@ pub(super) fn parse(day: &str) -> Option<NaiveDate> {
         .filter(|d| d.to_string() == day)
 }
 
-/// The chosen day, or the local day the note was created.
-pub(super) fn of(meta: &Value) -> String {
+/// The chosen day, or the local day the note was created. `None` while a note is blank: it belongs to today.
+pub(super) fn of(meta: &Value, body: &str) -> Option<String> {
     if let Some(day) = meta["entryDate"].as_str().and_then(parse) {
-        return day.to_string();
+        return Some(day.to_string());
     }
-    DateTime::parse_from_rfc3339(meta["createdAt"].as_str().unwrap_or_default())
-        .map(|t| t.with_timezone(&Local).date_naive().to_string())
-        .unwrap_or_default()
+    if body.is_empty() && meta["title"].as_str().unwrap_or_default().is_empty() {
+        return None;
+    }
+    Some(
+        DateTime::parse_from_rfc3339(meta["createdAt"].as_str().unwrap_or_default())
+            .map(|t| t.with_timezone(&Local).date_naive().to_string())
+            .unwrap_or_default(),
+    )
 }
 
 pub fn day_label(day: &str) -> String {

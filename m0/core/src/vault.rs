@@ -100,7 +100,16 @@ impl Draft {
                 }))?,
             )?;
         }
-        transfer::finish_import(root)?;
+        let mut problems = vec![];
+        if let Err(e) = transfer::finish_import(root) {
+            use io::ErrorKind::{InvalidData, Other, UnexpectedEof};
+            // A full disk can finish next time. A damaged or clashing record never will.
+            if matches!(e.kind(), Other | InvalidData | UnexpectedEof) {
+                let pending = root.join(".notey/import.pending");
+                recovery::archive(root, &pending, "Unfinished import. Original preserved.")?;
+            }
+            problems.push(format!("An import could not be finished: {e}"));
+        }
         // Only fast-open a known regular file pair. Damage takes the full recovery path.
         if quick
             && let Ok(raw) = fs::read_to_string(root.join(".notey/draft-id"))
@@ -115,9 +124,10 @@ impl Draft {
             && let Ok(mut d) = Self::load(root, lock.try_clone()?, &raw)
         {
             d.deferred = true;
+            d.problems = problems;
             return Ok(d);
         }
-        let problems = recovery::recover(root)?;
+        problems.extend(recovery::recover(root)?);
         let id = recovery::choose(root)?;
         let mut draft = Self::load(root, lock, &id)?;
         draft.problems = problems;
@@ -180,11 +190,7 @@ impl Draft {
 
     /// A blank note belongs to today until something is written or a day is chosen.
     pub fn date(&self) -> String {
-        let blank = self.body.is_empty() && self.title().is_empty();
-        if blank && self.meta["entryDate"].is_null() {
-            return day::today().to_string();
-        }
-        day::of(&self.meta)
+        day::of(&self.meta, &self.body).unwrap_or_else(|| day::today().to_string())
     }
 
     pub fn set_date(&mut self, id: &str, day: &str) -> io::Result<()> {
@@ -215,7 +221,11 @@ impl Draft {
     ) -> io::Result<()> {
         for item in fs::read_dir(self.root.join("meta"))? {
             let path = item?.path();
-            if path.extension().and_then(|v| v.to_str()) != Some("json") {
+            // Sync tools leave copies such as "<id>-LAPTOP.json" beside the real file.
+            let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("");
+            if path.extension().and_then(|v| v.to_str()) != Some("json")
+                || !Uuid::parse_str(stem).is_ok_and(|id| id.to_string() == stem)
+            {
                 continue;
             }
             let meta = read_json(&path)?;
@@ -249,7 +259,7 @@ impl Draft {
                 id,
                 title: meta["title"].as_str().unwrap_or_default().into(),
                 excerpt: card_excerpt(&excerpt),
-                date: day::of(&meta),
+                date: day::of(&meta, &String::from_utf8_lossy(&bytes)).unwrap_or_else(|| day::today().to_string()),
                 modified: meta[if trash { "deletedAt" } else { "modifiedAt" }]
                     .as_str()
                     .unwrap_or_default()
@@ -262,6 +272,14 @@ impl Draft {
     }
 
     pub fn select(&mut self, target: Option<&str>) -> io::Result<()> {
+        // A new note is wanted, and this one is still unused.
+        if target.is_none() && day::of(&self.meta, &self.body).is_none() {
+            return self.finish_checks();
+        }
+        self.switch(target)
+    }
+
+    fn switch(&mut self, target: Option<&str>) -> io::Result<()> {
         self.finish_checks()?;
         let id = match target {
             None => Uuid::now_v7().to_string(),
@@ -300,16 +318,11 @@ impl Draft {
             return Err(io::Error::other("Note exceeds two million characters"));
         }
         let body = source.replace("\r\n", "\n").replace('\r', "\n");
-        let disk = fs::read_to_string(&self.body_path)?;
-        if disk != self.body && disk != body {
-            return Err(io::Error::other("File changed outside Notey"));
-        }
-        if read_json(&self.meta_path)? != self.meta {
-            return Err(io::Error::other("Metadata changed outside Notey"));
-        }
+        // Nothing typed, so a version changed elsewhere stays as it is.
         if body == self.body && title == self.title() && self.meta["contentHash"] == hash(&body) {
             return Ok(());
         }
+        self.keep_outside_edit(title, &body)?;
         // Read before the text changes: a blank note takes the day it is first written.
         let date = self.date();
         if body != self.body {
@@ -327,6 +340,58 @@ impl Draft {
         replace(&self.meta_path, &serde_json::to_vec_pretty(&next)?)?;
         self.meta = next;
         self.update_index();
+        Ok(())
+    }
+
+    /// The text being typed keeps this note. A version written by another program becomes its own note.
+    fn keep_outside_edit(&mut self, title: &str, typed: &str) -> io::Result<()> {
+        let missing = |e: &io::Error| e.kind() == io::ErrorKind::NotFound;
+        let mut meta = match read_json(&self.meta_path) {
+            Err(e) if missing(&e) => self.meta.clone(),
+            other => other?,
+        };
+        if meta["id"] != self.meta["id"] || meta["syncMode"] != "local" {
+            return Err(io::Error::other("Metadata changed outside Notey"));
+        }
+        let disk = match fs::read(&self.body_path) {
+            Err(e) if missing(&e) => None,
+            other => String::from_utf8(other?).map_or_else(
+                |_| {
+                    recovery::archive(&self.root, &self.body_path, "Changed outside. Not UTF-8.")?;
+                    self.problems.push(
+                        "A version changed outside Notey was unreadable and moved to quarantine."
+                            .into(),
+                    );
+                    Ok::<_, io::Error>(None)
+                },
+                |text| Ok(Some(text)),
+            )?,
+        };
+        let disk = match disk {
+            Some(text) => text,
+            None => {
+                replace(&self.body_path, self.body.as_bytes())?;
+                self.body.clone()
+            }
+        };
+        let other = meta["title"].as_str().unwrap_or_default().to_owned();
+        if (disk != self.body && disk != typed) || (other != self.title() && other != title) {
+            let mut copy = meta.clone();
+            copy["id"] = Uuid::now_v7().to_string().into();
+            copy["title"] = transfer::suffixed(&other, " (changed outside)").into();
+            copy["contentHash"] = hash(&disk).into();
+            copy["modifiedAt"] = stamp(SystemTime::now()).into();
+            copy["deletedAt"] = Value::Null;
+            self.publish(&copy, &disk)?;
+            self.problems.push(format!(
+                "A note was changed outside Notey. That version is now \"{}\".",
+                copy["title"].as_str().unwrap_or_default()
+            ));
+        }
+        // Typing in a note brings it back if it was put in Trash elsewhere.
+        meta["deletedAt"] = Value::Null;
+        self.meta = meta;
+        self.body = disk;
         Ok(())
     }
 
@@ -405,9 +470,8 @@ mod tests {
     #[test]
     fn recover_after_body_only_commit() {
         let dir = tempfile::tempdir().unwrap();
-        let mut draft = Draft::open(dir.path(), "test").unwrap();
+        let draft = Draft::open(dir.path(), "test").unwrap();
         fs::write(&draft.body_path, "external").unwrap();
-        assert!(draft.save("stale").is_err());
         drop(draft);
         let draft = Draft::open(dir.path(), "test").unwrap();
         assert_eq!(draft.body, "external");
@@ -565,7 +629,7 @@ fn diary_date_lifecycle() {
 
     // Notes from before this feature use the day they were created.
     let old = json!({"createdAt":"2020-03-05T12:00:00.000Z"});
-    assert_eq!(day::of(&old), "2020-03-05");
+    assert_eq!(day::of(&old, "text").unwrap(), "2020-03-05");
 
     // Backups carry the date.
     let zip = dir.path().join("backup.zip");

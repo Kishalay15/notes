@@ -35,7 +35,7 @@ fn delayed_save_after_switch_cannot_overwrite_either_note() {
 }
 
 #[test]
-fn external_changes_to_either_file_block_the_entire_save() {
+fn external_changes_to_either_file_are_kept_as_their_own_note() {
     for change_body in [true, false] {
         let dir = tempdir().unwrap();
         let mut draft = Draft::open(dir.path(), "test").unwrap();
@@ -51,11 +51,67 @@ fn external_changes_to_either_file_block_the_entire_save() {
             data["title"] = "external".into();
             fs::write(&meta, data.to_string()).unwrap();
         }
+        // Nothing typed: moving on must work and must not touch the other version.
         let before = [fs::read(&body).unwrap(), fs::read(&meta).unwrap()];
-        assert!(draft.save_note(&id, "local", "local").is_err());
-        assert_eq!([fs::read(body).unwrap(), fs::read(meta).unwrap()], before);
-        assert_eq!(draft.body, "original");
+        draft.save_note(&id, "", "original").unwrap();
+        assert_eq!([fs::read(&body).unwrap(), fs::read(&meta).unwrap()], before);
+
+        draft.save_note(&id, "local", "local").unwrap();
+        draft.save_note(&id, "local", "local, more").unwrap();
+        assert_eq!(fs::read_to_string(&body).unwrap(), "local, more");
+        assert_eq!(draft.problems().len(), 1);
+        let cards = draft.cards().unwrap();
+        assert_eq!(cards.len(), 2);
+        let other = cards.iter().find(|c| c.id != id).unwrap();
+        let (title, text) = if change_body {
+            (" (changed outside)", "external")
+        } else {
+            ("external (changed outside)", "original")
+        };
+        assert_eq!(
+            (other.title.as_str(), other.excerpt.as_str()),
+            (title, text)
+        );
     }
+}
+
+#[test]
+fn a_note_deleted_or_garbled_elsewhere_still_saves() {
+    let dir = tempdir().unwrap();
+    let mut draft = Draft::open(dir.path(), "test").unwrap();
+    draft.save("one").unwrap();
+    let id = draft.id().to_owned();
+    let body = dir.path().join(format!("notes/{id}.md"));
+    fs::remove_file(&body).unwrap();
+    fs::remove_file(dir.path().join(format!("meta/{id}.json"))).unwrap();
+    draft.save_note(&id, "Renamed", "one").unwrap();
+    assert_eq!(fs::read_to_string(&body).unwrap(), "one");
+    fs::write(&body, [0xff, 0xfe, b'x']).unwrap();
+    draft.save("two").unwrap();
+    assert_eq!(fs::read_to_string(&body).unwrap(), "two");
+    assert!(
+        fs::read_dir(dir.path().join("quarantine"))
+            .unwrap()
+            .any(|f| fs::read(f.unwrap().path()).unwrap() == [0xff, 0xfe, b'x'])
+    );
+    assert_eq!(draft.cards().unwrap().len(), 1);
+}
+
+#[test]
+fn copies_left_by_sync_tools_hide_nothing() {
+    let dir = tempdir().unwrap();
+    let mut draft = Draft::open(dir.path(), "test").unwrap();
+    draft.save("hello").unwrap();
+    let meta = dir.path().join(format!("meta/{}", draft.id()));
+    fs::copy(
+        meta.with_extension("json"),
+        format!("{}-LAPTOP.json", meta.display()),
+    )
+    .unwrap();
+    assert_eq!(draft.cards().unwrap().len(), 1);
+    assert_eq!(draft.search("hello").unwrap().len(), 1);
+    draft.export_zip().unwrap();
+    assert_eq!(draft.import("a.md", "a").unwrap().imported, 1);
 }
 
 #[test]

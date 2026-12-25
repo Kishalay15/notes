@@ -6,7 +6,7 @@ fn insert_note(db: &Connection, id: &str, meta: &Value, body: &str) -> rusqlite:
     let modified = meta["modifiedAt"].as_str().unwrap_or_default();
     let preview = card_excerpt(&body.chars().take(140).collect::<String>());
     db.prepare_cached("INSERT INTO notes VALUES(?,?,?,?,?)")?
-        .execute(params![id, title, preview, modified, day::of(meta)])?;
+        .execute(params![id, title, preview, modified, day::of(meta, body)])?;
     db.prepare_cached("INSERT INTO notes_fts(rowid,title,body) VALUES(?,?,?)")?
         .execute(params![db.last_insert_rowid(), title, body])?;
     Ok(())
@@ -92,11 +92,11 @@ impl Draft {
         let db = self.catalog.as_ref().unwrap();
         let mut stmt = db
             .prepare(
-                "SELECT id,title,preview,modified,day FROM notes ORDER BY modified DESC,id DESC",
+                "SELECT id,title,preview,modified,ifnull(day,?) FROM notes ORDER BY modified DESC,id DESC",
             )
             .map_err(io::Error::other)?;
         let rows = stmt
-            .query_map([], |r| {
+            .query_map([day::today().to_string()], |r| {
                 Ok(Entry {
                     id: r.get(0)?,
                     title: r.get(1)?,
@@ -135,17 +135,25 @@ impl Draft {
             };
         }
         self.prepare_search()?;
+        let today = day::today();
+        // Diaries are full of these words, so they only mean the day.
+        let day_only = ["today", "yesterday"].contains(&query.trim().to_lowercase().as_str());
+        let words = if day_only {
+            "\"\"".into()
+        } else {
+            terms.join(" AND ")
+        };
         let db = self.catalog.as_ref().unwrap();
         let mut stmt = db
             .prepare(
-                "SELECT id,title,preview,modified,day FROM notes
-            WHERE rowid IN (SELECT rowid FROM notes_fts WHERE notes_fts MATCH ?) OR day LIKE ?
+                "SELECT id,title,preview,modified,ifnull(day,?1) AS day FROM notes
+            WHERE rowid IN (SELECT rowid FROM notes_fts WHERE notes_fts MATCH ?2) OR ifnull(day,?1) LIKE ?3
             ORDER BY modified DESC,id DESC",
             )
             .map_err(io::Error::other)?;
         let rows = stmt
             .query_map(
-                params![terms.join(" AND "), day::pattern(query, day::today())],
+                params![today.to_string(), words, day::pattern(query, today)],
                 |row| {
                     Ok(Entry {
                         id: row.get(0)?,
@@ -189,7 +197,7 @@ impl Draft {
                     .map_err(io::Error::other)?,
                 None => self.list()?.into_iter().find(|e| e.id != id).map(|e| e.id),
             };
-            self.select(next.as_deref())?;
+            self.switch(next.as_deref())?;
         }
         meta["deletedAt"] = if deleted {
             stamp(SystemTime::now()).into()

@@ -92,7 +92,7 @@ impl Draft {
             source_key = Some(key);
             if collision {
                 id = Uuid::now_v7().to_string();
-                title = imported_title(&title);
+                title = suffixed(&title, " (imported)");
             }
             when.to_rfc3339_opts(SecondsFormat::Millis, true)
         } else {
@@ -118,22 +118,19 @@ impl Draft {
 
     fn keys(&self) -> io::Result<HashSet<String>> {
         let mut keys = HashSet::new();
-        for file in fs::read_dir(self.root.join("meta"))? {
-            let path = file?.path();
-            if path.extension().is_some_and(|x| x == "json") {
-                if let Some(k) = read_json(&path)?["importKey"].as_str() {
-                    keys.insert(k.to_owned());
-                }
-            }
-        }
+        self.visit_metadata(|_, meta| {
+            keys.extend(meta["importKey"].as_str().map(str::to_owned));
+            Ok(())
+        })?;
         Ok(keys)
     }
 
-    fn publish(&mut self, meta: &Value, body: &str) -> io::Result<()> {
+    pub(super) fn publish(&mut self, meta: &Value, body: &str) -> io::Result<()> {
         let pending = self.root.join(".notey/import.pending");
-        if pending.try_exists()? {
-            return Err(io::Error::other("Reopen Notey to finish pending import"));
-        }
+        finish_import(&self.root).map_err(|e| {
+            let text = format!("Reopen Notey to finish pending import. {e}");
+            io::Error::new(e.kind(), text)
+        })?;
         self.invalidate();
         replace(&pending, &pending_record(meta, body)?)?;
         finish_import(&self.root)
@@ -286,7 +283,7 @@ impl Draft {
                     report.skipped += 1;
                     continue;
                 }
-                meta["title"] = imported_title(title).into();
+                meta["title"] = suffixed(title, " (imported)").into();
                 meta["id"] = Uuid::now_v7().to_string().into();
             } else if records.is_none() && keys.contains(&key) {
                 report.skipped += 1;
@@ -431,8 +428,12 @@ pub(super) fn finish_import(root: &Path) -> io::Result<()> {
                     "Pending import conflicts with existing note",
                 ));
             }
-        } else {
-            replace(&path, &data)?;
+        } else if let Err(e) = replace(&path, &data) {
+            // Half an import would be recovered as an untitled note. The record still holds all of it.
+            if path.extension().is_some_and(|x| x == "json") {
+                let _ = fs::remove_file(root.join(format!("notes/{id}.md")));
+            }
+            return Err(e);
         }
     }
     fs::remove_file(path)
@@ -442,8 +443,7 @@ fn same_active_note(meta: &Value, title: &str, body: &str, path: &Path) -> io::R
     Ok(meta["title"] == title && meta["deletedAt"].is_null() && fs::read_to_string(path)? == body)
 }
 
-fn imported_title(title: &str) -> String {
-    let suffix = " (imported)";
+pub(super) fn suffixed(title: &str, suffix: &str) -> String {
     format!(
         "{}{suffix}",
         title.chars().take(200 - suffix.len()).collect::<String>()
