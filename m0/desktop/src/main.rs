@@ -3,7 +3,7 @@ use slint::{ComponentHandle, Model, ModelRc, VecModel};
 
 slint::slint! {
     #[edition = "1.19"]
-    import { Palette, ScrollView } from "std-widgets.slint";
+    import { Date, DatePickerPopup, Palette, ScrollView } from "std-widgets.slint";
     import "../assets/fonts/pixelify.ttf";
     import "../assets/fonts/jetbrains_mono.ttf";
     import "../assets/fonts/jetbrains_mono_bold.ttf";
@@ -83,6 +83,7 @@ slint::slint! {
     }
     component Action inherits Rectangle {
         in property <string> label;
+        in property <string> font-family: "Pixelify Sans";
         in property <image> glyph;
         in property <bool> enabled: true;
         in property <bool> selected;
@@ -109,7 +110,7 @@ slint::slint! {
         HorizontalLayout {
             padding-left: 16px; padding-right: 16px; spacing: 8px;
             Image { source: root.glyph; width: 20px; colorize: root.ink; image-fit: contain; }
-            Label { text: root.label; color: root.ink; }
+            Label { text: root.label; color: root.ink; font-family: root.font-family; }
         }
         hit := TouchArea { enabled: root.enabled; clicked => { root.clicked(); } }
     }
@@ -218,9 +219,22 @@ slint::slint! {
         callback edit(int,string,int);
         callback add(bool);
         in property <string> modified;
+        // The day this note belongs to: stored form, shown form and the calendar's form.
+        in property <string> day;
+        in property <string> day-label;
+        in property <Date> day-date;
         default-font-family: "JetBrains Mono";
         default-font-size: 16px;
         icon: @image-url("../assets/logo.png");
+        calendar := DatePickerPopup {
+            title: "Note date"; date: root.day-date; close-policy: close-on-click-outside;
+            x: (root.width - self.width) / 2; y: max(0px, (root.height - self.height) / 2);
+            canceled => { calendar.close(); }
+            accepted(d) => {
+                calendar.close();
+                root.navigate("date:" + d.year + (d.month < 10 ? "-0" : "-") + d.month + (d.day < 10 ? "-0" : "-") + d.day);
+            }
+        }
         keys := FocusScope {
         capture-key-pressed(e) => { if e.text == Key.Control { root.ctrl = true; } return reject; }
         capture-key-released(e) => { if e.text == Key.Control { root.ctrl = false; } return reject; }
@@ -331,7 +345,7 @@ slint::slint! {
                 if root.listing && !root.in-trash: VerticalLayout {
                     height: 80px; spacing: 8px;
                     Label { text: "Search your notes"; }
-                    EntryField { search: true; hint: "Type a title or word to find a note...";
+                    EntryField { search: true; hint: "Type a title, word or date, like 25 Dec...";
                         property <int> seek: root.seek;
                         init => { if root.seek > 0 { self.focus(); } }
                         changed seek => { if root.seek > 0 { self.focus(); } }
@@ -420,7 +434,17 @@ slint::slint! {
                                     changed source => { if self.text != self.source { self.text = self.source; } }
                                     accessible-label: "Note title"; font-size: 30px; font-family: "Pixelify Sans"; font-weight: 600; }
                             }
-                            Text { text: ">_ " + root.modified; color: Theme.support; font-size: 14px; }
+                            HorizontalLayout { alignment: start; spacing: 16px;
+                                Action { label: root.day-label; font-family: "JetBrains Mono"; glyph: @image-url("../assets/icons/icon_calendar.svg"); enabled: !root.busy;
+                                    clicked => {
+                                        // The calendar follows the system theme unless told about the user's choice.
+                                        if root.dark != (Palette.color-scheme != ColorScheme.light) {
+                                            Palette.color-scheme = root.dark ? ColorScheme.dark : ColorScheme.light;
+                                        }
+                                        calendar.show();
+                                    } }
+                                Text { text: ">_ " + root.modified; color: Theme.support; font-size: 14px; vertical-alignment: center; }
+                            }
                             Rectangle { height: 2px; background: Theme.line; }
                             for row[i] in root.rows: HorizontalLayout {
                                 spacing: 16px;
@@ -1109,6 +1133,24 @@ fn switch_before_debounce_and_recover_failed_switch() {
     }
     go("search:one".into());
     assert_eq!(ui.get_notes().row_count(), 1);
+    // Changing the date saves the open text first and makes the note findable by day.
+    go(first.clone());
+    ui.set_body("one more".into());
+    go("date:2024-02-29".into());
+    assert_eq!(ui.get_day_label(), "Thu, 29 Feb 2024");
+    assert_eq!(ui.get_day_date().day, 29);
+    assert_eq!(ui.get_body(), "one more");
+    go("search:29 Feb".into());
+    assert_eq!(ui.get_notes().row_data(0).unwrap().id, first);
+    assert!(
+        ui.get_notes()
+            .row_data(0)
+            .unwrap()
+            .date
+            .starts_with("Thu, 29 Feb 2024")
+    );
+    go(first.clone());
+    ui.set_body("one".into());
     go("search:missing".into());
     assert_eq!(ui.get_notes().row_count(), 0);
     go("list".into());
@@ -1304,7 +1346,7 @@ fn shortcuts_format_the_selection_and_keep_the_caret() {
     ui.set_body("**site**\n# T".into());
     tick();
     press(&[], &key(Key::DownArrow));
-    let position = slint::LogicalPosition::new(110., 306.);
+    let position = slint::LogicalPosition::new(110., 334.);
     let button = slint::platform::PointerEventButton::Left;
     ui.window()
         .dispatch_event(WindowEvent::PointerPressed { position, button });

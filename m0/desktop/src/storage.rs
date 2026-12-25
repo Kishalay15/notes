@@ -8,12 +8,14 @@ struct Snapshot {
     title: String,
     body: String,
     modified: String,
+    day: String,
 }
 
 impl Snapshot {
     fn capture(ui: &Editor) -> Self {
         Self {
             modified: ui.get_modified().to_string(),
+            day: ui.get_day().to_string(),
             id: ui.get_note_id().to_string(),
             title: ui.get_heading().to_string(),
             body: ui.get_body().to_string(),
@@ -25,6 +27,7 @@ impl Snapshot {
                 "Last edited {}",
                 notey_core::vault::relative_date(draft.modified())
             ),
+            day: draft.date(),
             id: draft.id().into(),
             title: draft.title().into(),
             body: draft.body.clone(),
@@ -33,6 +36,7 @@ impl Snapshot {
     fn display(self, ui: &Editor) {
         ui.set_edit_warning("".into());
         ui.set_modified(self.modified.into());
+        show_day(ui, &self.day);
         ui.set_note_id(self.id.into());
         ui.set_heading(self.title.into());
         ui.set_body(self.body.into());
@@ -41,6 +45,18 @@ impl Snapshot {
     fn save(self, draft: &mut Draft) -> io::Result<()> {
         draft.save_note(&self.id, &self.title, &self.body)
     }
+}
+
+fn show_day(ui: &Editor, day: &str) {
+    let mut parts = day.splitn(3, '-').map(|p| p.parse().unwrap_or_default());
+    let mut next = || parts.next().unwrap_or_default();
+    ui.set_day_date(super::Date {
+        year: next(),
+        month: next(),
+        day: next(),
+    });
+    ui.set_day_label(notey_core::vault::day_label(day).into());
+    ui.set_day(day.into());
 }
 
 enum Request {
@@ -52,7 +68,8 @@ enum Request {
 enum Outcome {
     Reconcile(Snapshot, io::Error),
     Recovery(String),
-    Saved,
+    // The note's day, which a blank note takes from its first save.
+    Saved(String),
     List(
         Vec<notey_core::vault::Entry>,
         bool,
@@ -89,6 +106,10 @@ fn navigate(draft: &mut Draft, target: &str) -> io::Result<Outcome> {
         } else {
             format!("{count} notes deleted forever")
         };
+    } else if let Some(day) = target.strip_prefix("date:") {
+        let id = draft.id().to_owned();
+        draft.set_date(&id, day)?;
+        return Ok(Outcome::Opened(Snapshot::read(draft)));
     } else if let Some(query) = target.strip_prefix("search:") {
         return Ok(Outcome::List(draft.search(query)?, false, None, message));
     } else if let Some(path) = target.strip_prefix("import:") {
@@ -217,7 +238,10 @@ pub fn attach(ui: &Editor, mut draft: Draft) {
             let Some(request) = request else { continue };
             match request {
                 Request::Save(note, version) => {
-                    let _ = results.send((version, note.save(&mut draft).map(|_| Outcome::Saved)));
+                    let _ = results.send((
+                        version,
+                        note.save(&mut draft).map(|_| Outcome::Saved(draft.date())),
+                    ));
                 }
                 Request::Navigate(note, target, version) => {
                     let result = note.save(&mut draft).map(|_| {
@@ -338,8 +362,9 @@ pub fn attach(ui: &Editor, mut draft: Draft) {
                                 .into_iter()
                                 .map(|e| super::NoteItem {
                                     date: format!(
-                                        "{}{}",
-                                        if trash { "Deleted " } else { "" },
+                                        "{} · {} {}",
+                                        notey_core::vault::day_label(&e.date),
+                                        if trash { "Deleted" } else { "Edited" },
                                         notey_core::vault::relative_date(&e.modified)
                                     )
                                     .into(),
@@ -356,7 +381,10 @@ pub fn attach(ui: &Editor, mut draft: Draft) {
                         | Outcome::NavigationError(_) => {
                             unreachable!("handled before successful outcomes")
                         }
-                        Outcome::Saved => ui.set_modified("Last edited just now".into()),
+                        Outcome::Saved(day) => {
+                            show_day(&ui, &day);
+                            ui.set_modified("Last edited just now".into())
+                        }
                     }
                     failures.set(0);
                     ui.set_status(status.into());
