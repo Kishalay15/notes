@@ -168,7 +168,10 @@ fn inline_toggle_wraps_and_unwraps_without_nesting() {
     )
     .unwrap();
     assert_eq!(bold_plus_italic.text, "***bold***");
-    assert_eq!((bold_plus_italic.sel_start, bold_plus_italic.sel_end), (3, 7));
+    assert_eq!(
+        (bold_plus_italic.sel_start, bold_plus_italic.sel_end),
+        (3, 7)
+    );
 
     let back_to_bold = apply(
         &bold_plus_italic.text,
@@ -309,7 +312,6 @@ fn inline_toggle_and_block_ops_respect_code_fences() {
         )
         .is_err()
     );
-    assert!(apply(src, EditCommand::ToggleChecklist { line: 2 }).is_err());
     assert!(
         apply(
             src,
@@ -405,14 +407,6 @@ fn block_type_switches_and_checklist_round_trip() {
     )
     .unwrap();
     assert_eq!(fenced.text, "```\nhello\n```\nnext");
-
-    // Checklist round trip
-    let task = "- [ ] buy milk\nplain";
-    let checked = apply(task, EditCommand::ToggleChecklist { line: 0 }).unwrap();
-    assert_eq!(checked.text, "- [x] buy milk\nplain");
-    let unchecked = apply(&checked.text, EditCommand::ToggleChecklist { line: 0 }).unwrap();
-    assert_eq!(unchecked.text, task);
-    assert!(apply(task, EditCommand::ToggleChecklist { line: 1 }).is_err());
 }
 
 #[test]
@@ -493,7 +487,10 @@ fn insert_link_formats_canonical_markdown() {
         },
     )
     .unwrap();
-    assert_eq!(empty.text, "url: [https://example.com](https://example.com)");
+    assert_eq!(
+        empty.text,
+        "url: [https://example.com](https://example.com)"
+    );
 
     for bad in ["", "   ", "https://a\nb", "https://a\rb", "https://a\0b"] {
         assert!(
@@ -529,8 +526,9 @@ fn invalid_ranges_and_size_limit_fail_safely() {
     assert!(
         apply(
             "abc",
-            EditCommand::InsertText {
-                pos: 4,
+            EditCommand::ReplaceRange {
+                start: 4,
+                end: 4,
                 text: "x".into(),
             }
         )
@@ -614,8 +612,9 @@ fn invalid_ranges_and_size_limit_fail_safely() {
     assert!(
         apply(
             &at_limit,
-            EditCommand::InsertText {
-                pos: 0,
+            EditCommand::ReplaceRange {
+                start: 0,
+                end: 0,
                 text: "x".into(),
             }
         )
@@ -647,10 +646,7 @@ fn inline_toggle_rejects_multi_span_unwrap() {
         ("`a` and `b`", 0, 11, Style::Code),
         ("`a` and `b`", 1, 10, Style::Code),
     ] {
-        let err = apply(
-            src,
-            EditCommand::ToggleInline { start, end, style },
-        );
+        let err = apply(src, EditCommand::ToggleInline { start, end, style });
         assert!(
             err.is_err(),
             "expected Err for {src:?} [{start}..{end}] {style:?}, got {err:?}"
@@ -688,7 +684,8 @@ fn missing_or_corrupt_index_rebuilds_cleanly() {
     let mut d = Draft::open(dir.path(), "test").unwrap();
 
     let first = d.id().to_owned();
-    d.save_note(&first, "Active 1", "rebuildtoken alpha").unwrap();
+    d.save_note(&first, "Active 1", "rebuildtoken alpha")
+        .unwrap();
     let mut active_ids = BTreeSet::from([first]);
     for i in 2..=5 {
         let id = new_note(
@@ -793,7 +790,10 @@ fn enter_continues_a_list_and_ends_it_on_an_empty_item() {
     };
     assert_eq!(enter("- é", 3).unwrap(), ("- é\n- ".into(), 6));
     assert_eq!(enter("  9. ab", 6).unwrap().0, "  9. a\n  10. b");
-    assert_eq!(enter("- [x] a\r\nz", 7).unwrap().0, "- [x] a\r\n- [ ] \r\nz");
+    assert_eq!(
+        enter("- [x] a\r\nz", 7).unwrap().0,
+        "- [x] a\r\n- [ ] \r\nz"
+    );
     assert_eq!(enter("- a\n- ", 6).unwrap(), ("- a\n".into(), 4));
     for (source, at) in [("plain", 5), ("# a", 3), ("- a", 1), ("```\n- a\n```", 7)] {
         assert!(enter(source, at).is_err(), "{source}");

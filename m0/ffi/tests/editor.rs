@@ -1,4 +1,4 @@
-use notey_ffi::{EditHistory, LocalDraft, apply_edit_utf16, editor_blocks, toggle_task};
+use notey_ffi::{EditHistory, LocalDraft, editor_blocks, new_line, toggle_task};
 
 #[test]
 fn android_text_ranges_and_task_markers_round_trip_after_emoji() {
@@ -35,86 +35,8 @@ fn branching_after_undo_discards_redo_and_restores_both_fields() {
     assert_eq!((new.title.as_str(), new.text.as_str()), ("other", "branch"));
 }
 
-fn decode_sel(text: &str, start_utf16: u32, end_utf16: u32) -> String {
-    let units: Vec<u16> = text.encode_utf16().collect();
-    String::from_utf16(&units[start_utf16 as usize..end_utf16 as usize]).unwrap()
-}
-
 #[test]
-fn utf16_edit_commands_round_trip_after_emoji() {
-    let base = "📝\nhello world";
-    // "📝" = 2 UTF-16 units, "\n" = 1 unit, "hello" = units 3..8.
-    let bold = apply_edit_utf16(base.into(), "bold".into(), 3, 8, "".into()).unwrap();
-    assert_eq!(bold.text, "📝\n**hello** world");
-    assert_eq!(
-        decode_sel(&bold.text, bold.sel_start_utf16, bold.sel_end_utf16),
-        "hello"
-    );
-
-    let link = apply_edit_utf16(
-        base.into(),
-        "link".into(),
-        3,
-        8,
-        "https://example.com".into(),
-    )
-    .unwrap();
-    assert_eq!(link.text, "📝\n[hello](https://example.com) world");
-    assert_eq!(link.sel_start_utf16, link.sel_end_utf16);
-    assert_eq!(
-        decode_sel(&link.text, 0, link.sel_start_utf16),
-        "📝\n[hello](https://example.com)"
-    );
-
-    let h2 = apply_edit_utf16(base.into(), "heading2".into(), 1, 1, "".into()).unwrap();
-    assert_eq!(h2.text, "📝\n## hello world");
-    assert_eq!(h2.sel_start_utf16, h2.sel_end_utf16);
-    assert_eq!(decode_sel(&h2.text, 0, h2.sel_start_utf16), h2.text);
-
-    let check = apply_edit_utf16(base.into(), "checklist".into(), 1, 1, "".into()).unwrap();
-    assert_eq!(check.text, "📝\n- [ ] hello world");
-    assert_eq!(
-        decode_sel(&check.text, 0, check.sel_start_utf16),
-        check.text
-    );
-
-    let toggled = apply_edit_utf16(check.text, "toggle_checklist".into(), 1, 1, "".into()).unwrap();
-    assert_eq!(toggled.text, "📝\n- [x] hello world");
-    assert_eq!(toggled.sel_start_utf16, toggled.sel_end_utf16);
-    assert_eq!(
-        decode_sel(&toggled.text, 0, toggled.sel_start_utf16),
-        "📝\n- [x]"
-    );
-
-    let indented = apply_edit_utf16(base.into(), "indent".into(), 1, 1, "".into()).unwrap();
-    assert_eq!(indented.text, "📝\n  hello world");
-    assert_eq!(
-        decode_sel(
-            &indented.text,
-            indented.sel_start_utf16,
-            indented.sel_end_utf16
-        ),
-        "  hello world"
-    );
-
-    let outdented = apply_edit_utf16(indented.text, "outdent".into(), 1, 1, "".into()).unwrap();
-    assert_eq!(outdented.text, base);
-    assert_eq!(
-        decode_sel(
-            &outdented.text,
-            outdented.sel_start_utf16,
-            outdented.sel_end_utf16
-        ),
-        "hello world"
-    );
-
-    // Mid-surrogate offset splitting "📝" must be rejected.
-    assert!(apply_edit_utf16(base.into(), "bold".into(), 1, 8, "".into()).is_err());
-    assert!(apply_edit_utf16(base.into(), "insert".into(), 1, 1, "x".into()).is_err());
-}
-
-#[test]
-fn local_draft_delete_forever_empty_trash_and_export() {
+fn local_draft_delete_forever_and_empty_trash() {
     let stamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
@@ -122,7 +44,7 @@ fn local_draft_delete_forever_empty_trash_and_export() {
     let dir = std::env::temp_dir().join(format!("notey-ffi-t4-{}-{stamp}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
 
-    let draft = LocalDraft::new(dir.to_string_lossy().into_owned(), "test".into()).unwrap();
+    let draft = LocalDraft::editor(dir.to_string_lossy().into_owned(), "test".into()).unwrap();
     let id1 = draft.note_id();
     draft
         .save_note(id1.clone(), "Plan: 2026/01".into(), "body one".into())
@@ -155,9 +77,8 @@ fn local_draft_delete_forever_empty_trash_and_export() {
     assert_eq!(draft.empty_trash().unwrap(), 1);
     assert_eq!(draft.trash_count().unwrap(), 0);
 
-    let exported = draft.export_note_markdown(id1).unwrap();
-    assert_eq!(exported.filename, "Plan- 2026-01.md");
-    assert_eq!(exported.body, "body one");
+    assert_eq!(draft.note_id(), id1);
+    assert_eq!(draft.body(), "body one");
 
     drop(draft);
     let _ = std::fs::remove_dir_all(&dir);
@@ -165,10 +86,12 @@ fn local_draft_delete_forever_empty_trash_and_export() {
 
 #[test]
 fn enter_continues_a_checklist_after_emoji() {
-    let enter = |s: &str, at| apply_edit_utf16(s.into(), "newline".into(), at, at, "".into());
+    let enter = |s: &str, at| new_line(s.into(), at);
     let next = enter("📝\n- [x] Tea", 12).unwrap();
     assert_eq!(next.text, "📝\n- [x] Tea\n- [ ] ");
-    assert_eq!(next.sel_end_utf16, 19);
+    assert_eq!(next.cursor, 19);
     assert_eq!(enter("- [ ] Tea\n- [ ] ", 16).unwrap().text, "- [ ] Tea\n");
     assert!(enter("plain", 5).is_err());
+    // An offset inside the emoji is refused.
+    assert!(enter("📝\n- [x] Tea", 1).is_err());
 }

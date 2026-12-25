@@ -259,7 +259,8 @@ impl Draft {
                 id,
                 title: meta["title"].as_str().unwrap_or_default().into(),
                 excerpt: card_excerpt(&excerpt),
-                date: day::of(&meta, &String::from_utf8_lossy(&bytes)).unwrap_or_else(|| day::today().to_string()),
+                date: day::of(&meta, &String::from_utf8_lossy(&bytes))
+                    .unwrap_or_else(|| day::today().to_string()),
                 modified: meta[if trash { "deletedAt" } else { "modifiedAt" }]
                     .as_str()
                     .unwrap_or_default()

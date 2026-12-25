@@ -1,7 +1,7 @@
 package dev.notey
-import uniffi.notey_ffi.applyEditUtf16
 import uniffi.notey_ffi.displayRuns
 import uniffi.notey_ffi.editorBlocks
+import uniffi.notey_ffi.newLine
 import uniffi.notey_ffi.toggleTask
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.lazy.LazyColumn
@@ -361,8 +361,7 @@ private fun ColumnScope.Writing(id:String,compact:Boolean) {
                                 // Fails outside a list, where Enter is an ordinary line break.
                                 // shortcut: two Enters within one frame stay plain line breaks, use TextFieldState if people hit it.
                                 val item=if(enter==null) null else runCatching {
-                                    val at=(block.start+enter).toUInt()
-                                    applyEditUtf16(body.replaceRange(block.start,block.end,next.text.removeRange(enter,enter+1)),"newline",at,at,"")
+                                    newLine(body.replaceRange(block.start,block.end,next.text.removeRange(enter,enter+1)),(block.start+enter).toUInt())
                                 }.getOrNull()
                                 val text=item?.text ?: body.replaceRange(block.start,block.end,next.text)
                                 held=if(block.marker>=0) null else Held(text,block.start,block.end+text.length-body.length)
@@ -370,7 +369,7 @@ private fun ColumnScope.Writing(id:String,compact:Boolean) {
                                 // Keyboards can report the same Enter twice before a redraw.
                                 if(text!=session.body && block.marker>=0 && item!=null && item.text.length>body.length)
                                     fields.add(index,fields.max()+1)
-                                session.edit(id,text,if(item!=null) TextRange(item.selStartUtf16.toInt(),item.selEndUtf16.toInt())
+                                session.edit(id,text,if(item!=null) TextRange(item.cursor.toInt())
                                     else TextRange(block.start+next.selection.start,block.start+next.selection.end))
                             } else if(session.body==body)
                                 session.move(TextRange(block.start+next.selection.start,block.start+next.selection.end))

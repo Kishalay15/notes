@@ -1,33 +1,6 @@
 uniffi::setup_scaffolding!();
 
-#[uniffi::export(callback_interface)]
-pub trait PreviewListener: Send + Sync {
-    fn preview_ready(&self, lines: u64, tasks: u64);
-}
-
-#[uniffi::export]
-pub fn inspect_note(source: String, listener: Box<dyn PreviewListener>) {
-    let rows = notey_core::preview(&source);
-    listener.preview_ready(
-        rows.len() as u64,
-        rows.iter().filter(|r| r.task.is_some()).count() as u64,
-    );
-}
-
-#[test]
-fn sends_counts_to_listener() {
-    let (sender, receiver) = std::sync::mpsc::channel();
-    struct Listener(std::sync::mpsc::Sender<(u64, u64)>);
-    impl PreviewListener for Listener {
-        fn preview_ready(&self, lines: u64, tasks: u64) {
-            self.0.send((lines, tasks)).unwrap();
-        }
-    }
-    inspect_note("Title\n- [ ] test".into(), Box::new(Listener(sender)));
-    assert_eq!(receiver.try_recv(), Ok((2, 1)));
-}
-
-use notey_core::vault::Draft;
+use notey_core::vault::{Draft, Entry};
 use std::sync::{Arc, Mutex};
 
 #[derive(Debug, thiserror::Error, uniffi::Error)]
@@ -50,14 +23,6 @@ pub struct LocalDraft(Mutex<Draft>);
 #[uniffi::export]
 impl LocalDraft {
     #[uniffi::constructor]
-    pub fn new(root: String, device: String) -> Result<Arc<Self>, StorageError> {
-        Ok(Arc::new(Self(Mutex::new(Draft::open(
-            root.as_ref(),
-            &device,
-        )?))))
-    }
-
-    #[uniffi::constructor]
     pub fn editor(root: String, device: String) -> Result<Arc<Self>, StorageError> {
         Ok(Arc::new(Self(Mutex::new(Draft::open_editor(
             root.as_ref(),
@@ -73,10 +38,6 @@ impl LocalDraft {
     pub fn body(&self) -> String {
         self.0.lock().unwrap().body.clone()
     }
-
-    pub fn save(&self, text: String) -> Result<(), StorageError> {
-        Ok(self.0.lock().unwrap().save(&text)?)
-    }
 }
 
 #[derive(uniffi::Record)]
@@ -86,6 +47,18 @@ pub struct NoteEntry {
     pub excerpt: String,
     pub modified: String,
     pub date: String,
+}
+
+impl From<Entry> for NoteEntry {
+    fn from(e: Entry) -> Self {
+        Self {
+            id: e.id,
+            title: e.title,
+            excerpt: e.excerpt,
+            modified: e.modified,
+            date: e.date,
+        }
+    }
 }
 
 #[uniffi::export]
@@ -98,16 +71,7 @@ impl LocalDraft {
     }
     pub fn notes(&self) -> Result<Vec<NoteEntry>, StorageError> {
         let mut d = self.0.lock().unwrap();
-        Ok(d.cards()?
-            .into_iter()
-            .map(|e| NoteEntry {
-                id: e.id,
-                title: e.title,
-                modified: e.modified,
-                excerpt: e.excerpt,
-                date: e.date,
-            })
-            .collect())
+        Ok(d.cards()?.into_iter().map(Into::into).collect())
     }
     pub fn select(&self, target: Option<String>) -> Result<(), StorageError> {
         Ok(self.0.lock().unwrap().select(target.as_deref())?)
@@ -128,52 +92,19 @@ impl LocalDraft {
     pub fn find_notes(&self, query: String, trash: bool) -> Result<Vec<NoteEntry>, StorageError> {
         let mut d = self.0.lock().unwrap();
         let entries = if trash { d.trash()? } else { d.search(&query)? };
-        Ok(entries
-            .into_iter()
-            .map(|e| NoteEntry {
-                id: e.id,
-                title: e.title,
-                modified: e.modified,
-                excerpt: e.excerpt,
-                date: e.date,
-            })
-            .collect())
+        Ok(entries.into_iter().map(Into::into).collect())
     }
     pub fn set_trashed(&self, id: String, deleted: bool) -> Result<(), StorageError> {
         Ok(self.0.lock().unwrap().set_trashed(&id, deleted)?)
     }
     pub fn import_path(&self, name: String, path: String) -> Result<String, StorageError> {
-        let r = self
-            .0
-            .lock()
-            .unwrap()
-            .import_path(&name, std::path::Path::new(&path))?;
-        Ok(format!(
-            "{} imported · {} skipped · {} failed {}",
-            r.imported,
-            r.skipped,
-            r.errors.len(),
-            r.errors.join("\n")
-        ))
+        let mut d = self.0.lock().unwrap();
+        Ok(d.import_path(&name, path.as_ref())?.to_string())
     }
     pub fn export_path(&self, path: String) -> Result<(), StorageError> {
         let out = std::fs::File::create(path)?;
         self.0.lock().unwrap().write_zip(out)?.sync_all()?;
         Ok(())
-    }
-    pub fn import_file(&self, name: String, data: Vec<u8>) -> Result<String, StorageError> {
-        let text = std::str::from_utf8(&data).map_err(std::io::Error::other)?;
-        let r = self.0.lock().unwrap().import(&name, text)?;
-        Ok(format!(
-            "{} imported · {} skipped · {} failed {}",
-            r.imported,
-            r.skipped,
-            r.errors.len(),
-            r.errors.join("\n")
-        ))
-    }
-    pub fn export_zip(&self) -> Result<Vec<u8>, StorageError> {
-        Ok(self.0.lock().unwrap().export_zip()?)
     }
 }
 
@@ -241,23 +172,12 @@ impl LocalDraft {
             reason: e.to_string(),
         })
     }
-    pub fn export_note_markdown(&self, id: String) -> Result<ExportedNote, StorageError> {
-        let (filename, body) = self.0.lock().unwrap().export_note_markdown(&id)?;
-        Ok(ExportedNote { filename, body })
-    }
-}
-
-#[derive(uniffi::Record)]
-pub struct ExportedNote {
-    pub filename: String,
-    pub body: String,
 }
 
 #[derive(uniffi::Record)]
 pub struct EditedText {
     pub text: String,
-    pub sel_start_utf16: u32,
-    pub sel_end_utf16: u32,
+    pub cursor: u32,
 }
 
 fn storage_err(reason: impl Into<String>) -> StorageError {
@@ -290,85 +210,23 @@ fn utf16_to_char(s: &str, u16_off: u32) -> Result<usize, StorageError> {
     }
 }
 
-fn char_to_utf16(s: &str, char_off: usize) -> Result<u32, StorageError> {
-    let u16_pos: usize = s.chars().take(char_off).map(char::len_utf16).sum();
-    u32::try_from(u16_pos).map_err(|e| storage_err(e.to_string()))
-}
-
-/// Applies an edit command using UTF-16 offsets for text/inline/link commands, 0-based `start_utf16` line index for block/checklist commands, and `start_utf16..=end_utf16` line indices for indent/outdent.
+/// Enter inside a list, with offsets in UTF-16 units. Fails outside one.
 #[uniffi::export]
-pub fn apply_edit_utf16(
-    source: String,
-    command: String,
-    start_utf16: u32,
-    end_utf16: u32,
-    arg: String,
-) -> Result<EditedText, StorageError> {
-    use notey_core::edit::{BlockKind, EditCommand, Style};
-    let cmd = match command.as_str() {
-        "insert" => EditCommand::InsertText {
-            pos: utf16_to_char(&source, start_utf16)?,
-            text: arg,
+pub fn new_line(source: String, at: u32) -> Result<EditedText, StorageError> {
+    use notey_core::edit::{EditCommand, apply};
+    let pos = utf16_to_char(&source, at)?;
+    let edit = apply(
+        &source,
+        EditCommand::NewLine {
+            start: pos,
+            end: pos,
         },
-        "replace" => EditCommand::ReplaceRange {
-            start: utf16_to_char(&source, start_utf16)?,
-            end: utf16_to_char(&source, end_utf16)?,
-            text: arg,
-        },
-        "newline" => EditCommand::NewLine {
-            start: utf16_to_char(&source, start_utf16)?,
-            end: utf16_to_char(&source, end_utf16)?,
-        },
-        "bold" | "italic" | "strike" | "code" => EditCommand::ToggleInline {
-            start: utf16_to_char(&source, start_utf16)?,
-            end: utf16_to_char(&source, end_utf16)?,
-            style: match command.as_str() {
-                "bold" => Style::Bold,
-                "italic" => Style::Italic,
-                "strike" => Style::Strike,
-                _ => Style::Code,
-            },
-        },
-        "paragraph" | "heading1" | "heading2" | "heading3" | "quote" | "bullet" | "numbered"
-        | "checklist" | "codeblock" => EditCommand::SetBlockType {
-            line: start_utf16 as usize,
-            kind: match command.as_str() {
-                "paragraph" => BlockKind::Paragraph,
-                "heading1" => BlockKind::Heading(1),
-                "heading2" => BlockKind::Heading(2),
-                "heading3" => BlockKind::Heading(3),
-                "quote" => BlockKind::Quote,
-                "bullet" => BlockKind::BulletList,
-                "numbered" => BlockKind::NumberedList,
-                "checklist" => BlockKind::Checklist,
-                _ => BlockKind::CodeBlock,
-            },
-        },
-        "toggle_checklist" => EditCommand::ToggleChecklist {
-            line: start_utf16 as usize,
-        },
-        "link" => EditCommand::InsertLink {
-            start: utf16_to_char(&source, start_utf16)?,
-            end: utf16_to_char(&source, end_utf16)?,
-            url: arg,
-        },
-        "indent" => EditCommand::Indent {
-            start_line: start_utf16 as usize,
-            end_line: end_utf16 as usize,
-        },
-        "outdent" => EditCommand::Outdent {
-            start_line: start_utf16 as usize,
-            end_line: end_utf16 as usize,
-        },
-        other => return Err(storage_err(format!("Unknown edit command: {other}"))),
-    };
-    let res = notey_core::edit::apply(&source, cmd).map_err(storage_err)?;
-    let sel_start_utf16 = char_to_utf16(&res.text, res.sel_start)?;
-    let sel_end_utf16 = char_to_utf16(&res.text, res.sel_end)?;
+    )
+    .map_err(storage_err)?;
+    let before = edit.text.chars().take(edit.sel_end);
     Ok(EditedText {
-        text: res.text,
-        sel_start_utf16,
-        sel_end_utf16,
+        cursor: before.map(char::len_utf16).sum::<usize>() as u32,
+        text: edit.text,
     })
 }
 
