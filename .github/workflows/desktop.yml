@@ -1,0 +1,81 @@
+name: Package desktop beta
+# Builds and opens the apps. Nothing is published from here.
+on:
+  push:
+    paths: [.github/workflows/desktop.yml, m0/tools/package-deb.sh]
+  workflow_dispatch:
+permissions:
+  contents: read
+defaults:
+  run:
+    shell: bash
+    working-directory: m0
+env:
+  VERSION: 0.1.0-beta.3
+jobs:
+  windows:
+    runs-on: windows-latest
+    env:
+      # Without this the app needs a Microsoft runtime that many PCs lack.
+      RUSTFLAGS: -C target-feature=+crt-static
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install 1.100.1 --profile minimal
+      - run: cargo +1.100.1 build --release --locked -p notey-desktop
+      - run: mkdir out && cp target/release/notey-desktop.exe "out/Notey-$VERSION-windows-x64.exe"
+      - name: Open it, open it twice, close it
+        shell: pwsh
+        run: |
+          $exe = (Get-Item out/*.exe).FullName
+          $env:NOTEY_VAULT = "$env:RUNNER_TEMP\vault"
+          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+          function Shot($name) {
+            $b = [Windows.Forms.Screen]::PrimaryScreen.Bounds
+            $i = New-Object Drawing.Bitmap $b.Width, $b.Height
+            [Drawing.Graphics]::FromImage($i).CopyFromScreen(0, 0, 0, 0, $b.Size)
+            $i.Save("$env:RUNNER_TEMP\$name.png")
+          }
+          $bytes = [IO.File]::ReadAllBytes($exe)
+          $pe = [BitConverter]::ToInt32($bytes, 0x3c)
+          if ([BitConverter]::ToUInt16($bytes, $pe + 0x5c) -ne 2) { throw "Opens a console window" }
+          $first = Start-Process $exe -PassThru
+          Start-Sleep 6; Shot first
+          $second = Start-Process $exe -PassThru
+          Start-Sleep 4; Shot second
+          if ($first.HasExited -or $second.HasExited) { throw "Notey closed by itself" }
+          $second.CloseMainWindow(); $first.CloseMainWindow()
+          if (-not $first.WaitForExit(10000)) { throw "Notey did not close" }
+          if (-not (Get-ChildItem "$env:NOTEY_VAULT\notes\*.md")) { throw "No note was saved" }
+      - uses: actions/upload-artifact@v4
+        with: { name: windows, path: m0/out/ }
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with: { name: windows-shots, path: "${{ runner.temp }}/*.png" }
+  linux:
+    # An older system, so the app also runs on ones released since 2022.
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y libfontconfig-dev xvfb imagemagick xdotool
+      - run: rustup toolchain install 1.100.1 --profile minimal
+      - run: cargo +1.100.1 build --release --locked -p notey-desktop
+      - run: bash tools/package-deb.sh "$VERSION" out
+      - name: Install it, open it, close it
+        run: |
+          sudo apt-get install -y ./out/*.deb
+          export NOTEY_VAULT="$RUNNER_TEMP/vault"
+          cat > "$RUNNER_TEMP/try.sh" <<'T'
+          set -e
+          notey & app=$!
+          sleep 6
+          import -window root "$RUNNER_TEMP/linux.png"
+          kill -0 $app
+          ls "$NOTEY_VAULT"/notes/*.md
+          kill $app
+          T
+          xvfb-run -a -s "-screen 0 1280x900x24" bash "$RUNNER_TEMP/try.sh"
+      - uses: actions/upload-artifact@v4
+        with: { name: linux, path: m0/out/ }
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with: { name: linux-shots, path: "${{ runner.temp }}/*.png" }
