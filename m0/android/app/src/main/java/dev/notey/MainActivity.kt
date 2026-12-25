@@ -330,7 +330,9 @@ private fun ColumnScope.Writing(id:String,compact:Boolean) {
     Surface(Modifier.weight(1f).fillMaxWidth().padding(if(compact) 2.dp else 16.dp),shape=frame,
         color=paper,border=BorderStroke(2.dp,line)) {
         Column(Modifier.verticalScroll(rememberScrollState()).padding(if(compact) 4.dp else 16.dp),Arrangement.spacedBy(if(compact) 4.dp else 16.dp)) {
-            BasicTextField(session.title,{session.rename(id,it)},Modifier.fillMaxWidth().semantics { contentDescription="Note title" },
+            BasicTextField(session.title,{session.rename(id,it)},Modifier.fillMaxWidth()
+                // Otherwise the text below still holds the cursor and takes the focus back.
+                .onFocusChanged { if(it.isFocused) session.move(null) }.semantics { contentDescription="Note title" },
                 cursorBrush=SolidColor(accent),enabled=session.ready,singleLine=true,textStyle=titleStyle.copy(color=ink),decorationBox={ field ->
                     Box { if(session.title.isEmpty()) Text("Untitled note",style=titleStyle,color=muted); field() }
                 })
@@ -369,9 +371,10 @@ private fun ColumnScope.Writing(id:String,compact:Boolean) {
                                 // Keyboards can report the same Enter twice before a redraw.
                                 if(text!=session.body && block.marker>=0 && item!=null && item.text.length>body.length)
                                     fields.add(index,fields.max()+1)
-                                session.edit(id,text,if(item!=null) TextRange(item.cursor.toInt())
+                                session.edit(id,text,if(!editing) null else if(item!=null) TextRange(item.cursor.toInt())
                                     else TextRange(block.start+next.selection.start,block.start+next.selection.end))
-                            } else if(session.body==body)
+                            // Keyboards send a last update after the field is left.
+                            } else if(editing && session.body==body)
                                 session.move(TextRange(block.start+next.selection.start,block.start+next.selection.end))
                         },
                         Modifier.weight(1f).bringIntoViewRequester(view).focusRequester(requester).onFocusChanged {
