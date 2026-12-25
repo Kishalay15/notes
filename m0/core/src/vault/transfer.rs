@@ -12,6 +12,17 @@ pub struct ImportReport {
     pub errors: Vec<String>,
 }
 
+impl std::fmt::Display for ImportReport {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        let (failed, errors) = (self.errors.len(), self.errors.join(", "));
+        write!(
+            f,
+            "{} imported · {} skipped · {failed} failed {errors}",
+            self.imported, self.skipped
+        )
+    }
+}
+
 impl Draft {
     pub fn import(&mut self, name: &str, text: &str) -> io::Result<ImportReport> {
         let path = Path::new(name);

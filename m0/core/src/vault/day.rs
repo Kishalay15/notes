@@ -119,6 +119,15 @@ fn typed_dates_become_patterns() {
         ("2026-12-25", "2026-12-25"),
         ("Dec 2026", "2026-12-%"),
         ("29 feb", "%-02-29"),
+        // The rest of the examples in README.md.
+        ("December 25th 2026", "2026-12-25"),
+        ("25/12/26", "2026-12-25"),
+        ("25-12-2026", "2026-12-25"),
+        ("25 December", "%-12-25"),
+        ("Dec 25", "%-12-25"),
+        ("25/12", "%-12-25"),
+        ("December 2026", "2026-12-%"),
+        ("2026 Dec", "2026-12-%"),
     ] {
         assert_eq!(find(query).as_deref(), Some(expected), "{query}");
     }

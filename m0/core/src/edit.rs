@@ -26,13 +26,11 @@ pub enum BlockKind {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EditCommand {
-    InsertText { pos: usize, text: String },
     ReplaceRange { start: usize, end: usize, text: String },
     /// Enter inside a list: continues it, or ends it on an empty item. Fails anywhere else.
     NewLine { start: usize, end: usize },
     ToggleInline { start: usize, end: usize, style: Style },
     SetBlockType { line: usize, kind: BlockKind },
-    ToggleChecklist { line: usize },
     InsertLink { start: usize, end: usize, url: String },
     Indent { start_line: usize, end_line: usize },
     Outdent { start_line: usize, end_line: usize },
@@ -47,15 +45,6 @@ pub struct EditResult {
 
 pub fn apply(source: &str, cmd: EditCommand) -> Result<EditResult, String> {
     match cmd {
-        EditCommand::InsertText { pos, text } => {
-            let byte = char_to_byte(source, pos)?;
-            let mut out = String::with_capacity(source.len() + text.len());
-            out.push_str(&source[..byte]);
-            out.push_str(&text);
-            out.push_str(&source[byte..]);
-            let cursor = pos + text.chars().count();
-            finish(out, cursor, cursor)
-        }
         EditCommand::ReplaceRange { start, end, text } => {
             let (start_b, end_b) = range_bytes(source, start, end)?;
             let mut out = String::with_capacity(source.len() - (end_b - start_b) + text.len());
@@ -177,23 +166,6 @@ pub fn apply(source: &str, cmd: EditCommand) -> Result<EditResult, String> {
             out.push_str(&source[le..]);
             let cursor = source[..ls].chars().count() + cursor_tail;
             finish(out, cursor, cursor)
-        }
-        EditCommand::ToggleChecklist { line } => {
-            let lines = line_spans(source);
-            let row = &lines
-                .get(line)
-                .ok_or_else(|| format!("line {line} out of bounds"))?
-                .2;
-            if row.code {
-                return Err("cannot toggle checklist inside a code block".into());
-            }
-            let (marker, _) = row
-                .task
-                .ok_or_else(|| format!("no checklist marker on line {line}"))?;
-            let text = crate::toggle(source, marker)
-                .ok_or_else(|| format!("failed to toggle checklist marker on line {line}"))?;
-            let cursor = text[..marker + 3].chars().count();
-            finish(text, cursor, cursor)
         }
         EditCommand::InsertLink { start, end, url } => {
             if url.trim().is_empty() || url.chars().any(|c| c.is_control()) {

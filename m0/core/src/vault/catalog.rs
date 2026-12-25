@@ -12,6 +12,16 @@ fn insert_note(db: &Connection, id: &str, meta: &Value, body: &str) -> rusqlite:
     Ok(())
 }
 
+fn entry(row: &rusqlite::Row) -> rusqlite::Result<Entry> {
+    Ok(Entry {
+        id: row.get(0)?,
+        title: row.get(1)?,
+        excerpt: row.get(2)?,
+        modified: row.get(3)?,
+        date: row.get(4)?,
+    })
+}
+
 fn update_row(
     db: &mut Connection,
     id: &str,
@@ -96,15 +106,7 @@ impl Draft {
             )
             .map_err(io::Error::other)?;
         let rows = stmt
-            .query_map([day::today().to_string()], |r| {
-                Ok(Entry {
-                    id: r.get(0)?,
-                    title: r.get(1)?,
-                    excerpt: r.get(2)?,
-                    modified: r.get(3)?,
-                    date: r.get(4)?,
-                })
-            })
+            .query_map([day::today().to_string()], entry)
             .map_err(io::Error::other)?;
         rows.collect::<Result<Vec<_>, _>>()
             .map_err(io::Error::other)
@@ -154,15 +156,7 @@ impl Draft {
         let rows = stmt
             .query_map(
                 params![today.to_string(), words, day::pattern(query, today)],
-                |row| {
-                    Ok(Entry {
-                        id: row.get(0)?,
-                        title: row.get(1)?,
-                        excerpt: row.get(2)?,
-                        modified: row.get(3)?,
-                        date: row.get(4)?,
-                    })
-                },
+                entry,
             )
             .map_err(io::Error::other)?;
         rows.collect::<Result<Vec<_>, _>>()

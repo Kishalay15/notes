@@ -117,14 +117,7 @@ fn navigate(draft: &mut Draft, target: &str) -> io::Result<Outcome> {
     } else if let Some(query) = target.strip_prefix("search:") {
         return Ok(Outcome::List(draft.search(query)?, false, None, message));
     } else if let Some(path) = target.strip_prefix("import:") {
-        let r = draft.import_path(path, std::path::Path::new(path))?;
-        message = format!(
-            "{} imported · {} skipped · {} failed {}",
-            r.imported,
-            r.skipped,
-            r.errors.len(),
-            r.errors.join(", ")
-        );
+        message = draft.import_path(path, path.as_ref())?.to_string();
     } else if let Some(path) = target
         .strip_prefix("md:")
         .or_else(|| target.strip_prefix("zip:"))
