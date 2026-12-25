@@ -193,6 +193,9 @@ object DraftSession {
         }
     }
 
+    // The note just moved to Trash, while the list still offers to undo that.
+    var trashed by mutableStateOf<String?>(null)
+
     // Only runs from the list, after navigation has flushed the editor.
     fun library(showTrash: Boolean, operation: (LocalDraft) -> String = { "Saved" }) {
         if (!ready || notes == null) return
