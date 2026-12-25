@@ -1,7 +1,7 @@
 use super::*;
 use std::collections::BTreeSet;
 
-fn archive(root: &Path, path: &Path, reason: &str) -> io::Result<()> {
+pub(super) fn archive(root: &Path, path: &Path, reason: &str) -> io::Result<()> {
     let name = format!(
         "{}-{}",
         Uuid::now_v7(),

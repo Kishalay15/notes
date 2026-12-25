@@ -115,6 +115,7 @@ fn damaged_body_survives_in_quarantine_and_missing_body_is_reported() {
     let dir = tempdir().unwrap();
     let mut d = Draft::open(dir.path(), "test").unwrap();
     let missing = dir.path().join(format!("notes/{}.md", d.id()));
+    d.save("first").unwrap();
     d.select(None).unwrap();
     let bad = dir.path().join(format!("notes/{}.md", d.id()));
     drop(d);
@@ -287,4 +288,116 @@ fn legacy_import_preserves_renames_and_long_titles_once() {
     );
     assert_eq!(d.import("web.json", &data).unwrap().skipped, 3);
     assert_eq!(d.title(), "local");
+}
+
+#[test]
+fn a_bad_import_record_never_locks_the_notes() {
+    let dir = tempdir().unwrap();
+    let pending = dir.path().join(".notey/import.pending");
+    let mut d = Draft::open(dir.path(), "test").unwrap();
+    d.save("mine").unwrap();
+    d.import("Work.md", "hello").unwrap();
+    let id = d
+        .cards()
+        .unwrap()
+        .into_iter()
+        .find(|e| e.title == "Work")
+        .unwrap()
+        .id;
+    let meta = fs::read(dir.path().join(format!("meta/{id}.json"))).unwrap();
+    let meta: serde_json::Value = serde_json::from_slice(&meta).unwrap();
+    d.select(Some(&id)).unwrap();
+    d.save("hello, edited").unwrap();
+    let clash = json!({"metadata":meta,"body":"hello"}).to_string();
+    for record in [clash.as_str(), "", "{}"] {
+        drop(d);
+        fs::write(&pending, record).unwrap();
+        d = Draft::open_editor(dir.path(), "test").unwrap();
+        assert_eq!(d.body, "hello, edited");
+        assert_eq!(d.problems().len(), 1, "{:?}", d.problems());
+        assert!(!pending.exists());
+        assert_eq!(d.cards().unwrap().len(), 2);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn an_import_waits_when_it_cannot_be_written() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempdir().unwrap();
+    let pending = dir.path().join(".notey/import.pending");
+    let mut d = Draft::open(dir.path(), "test").unwrap();
+    d.save("mine").unwrap();
+    // Reopening quickly relies on the remembered note.
+    let mine = d.id().to_owned();
+    let lock = |mode| {
+        let folder = dir.path().join("meta");
+        fs::set_permissions(folder, fs::Permissions::from_mode(mode)).unwrap();
+    };
+    lock(0o555);
+    let report = d.import("Work.md", "hello").unwrap();
+    assert_eq!(report.errors.len(), 1);
+    drop(d);
+    let mut d = Draft::open_editor(dir.path(), "test").unwrap();
+    assert_eq!((d.id(), d.body.as_str()), (mine.as_str(), "mine"));
+    assert_eq!(d.cards().unwrap().len(), 1);
+    assert!(pending.exists());
+    drop(d);
+    lock(0o755);
+    let mut d = Draft::open_editor(dir.path(), "test").unwrap();
+    assert!(d.cards().unwrap().iter().any(|e| e.title == "Work"));
+    assert!(d.problems().is_empty() && !pending.exists());
+}
+
+#[test]
+fn blank_notes_belong_to_today_and_are_reused() {
+    let dir = tempdir().unwrap();
+    let mut d = Draft::open(dir.path(), "test").unwrap();
+    d.save("Today I went out").unwrap();
+    let old = d.id().to_owned();
+    d.set_date(&old, "2020-03-05").unwrap();
+    d.select(None).unwrap();
+    let blank = d.id().to_owned();
+    d.select(None).unwrap();
+    assert_eq!(d.id(), blank);
+    let path = dir.path().join(format!("meta/{blank}.json"));
+    let mut meta: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    meta["createdAt"] = "2020-01-01T12:00:00.000Z".into();
+    drop(d);
+    fs::write(&path, meta.to_string()).unwrap();
+    let mut d = Draft::open(dir.path(), "test").unwrap();
+    for day in [
+        d.cards()
+            .unwrap()
+            .iter()
+            .find(|e| e.id == blank)
+            .unwrap()
+            .date
+            .clone(),
+        d.list()
+            .unwrap()
+            .iter()
+            .find(|e| e.id == blank)
+            .unwrap()
+            .date
+            .clone(),
+    ] {
+        assert_eq!(day, notey_core::vault::today().to_string());
+    }
+    // The word alone means the day. With other words it is an ordinary search.
+    let found = |d: &mut Draft, q| {
+        d.search(q)
+            .unwrap()
+            .into_iter()
+            .map(|e| e.id)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(found(&mut d, "Today"), [blank.clone()]);
+    assert!(found(&mut d, "yesterday").is_empty());
+    assert_eq!(found(&mut d, "today went"), [old.clone()]);
+    // Moving the only blank note to Trash still opens another note.
+    d.select(Some(&blank)).unwrap();
+    d.set_trashed(&old, true).unwrap();
+    d.set_trashed(&blank, true).unwrap();
+    assert_ne!(d.id(), blank);
 }
