@@ -48,7 +48,7 @@ private val day = lightColorScheme(
     primary=Color(0xffaf3a03), onPrimary=Color(0xfffbf1c7), secondary=Color(0xff427b58),
     secondaryContainer=Color(0xffebdbb2), onSecondaryContainer=Color(0xff282828),
     background=Color(0xfffbf1c7), onBackground=Color(0xff282828),
-    surface=Color(0xfff9f5d7), surfaceContainerLow=Color(0xfff2e5bc), onSurface=Color(0xff282828),
+    surface=Color(0xfff9f5d7), surfaceContainerLow=Color(0xfff2e5bc), surfaceContainerHigh=Color(0xfff2e5bc), onSurface=Color(0xff282828),
     onSurfaceVariant=Color(0xff504945), outline=Color(0xff7c6f64),
     outlineVariant=Color(0xffbdae93), error=Color(0xff9d0006)
 )
@@ -56,7 +56,7 @@ private val night = darkColorScheme(
     primary=Color(0xfffabd2f), onPrimary=Color(0xff1d2021), secondary=Color(0xff83a598),
     secondaryContainer=Color(0xff3c3836), onSecondaryContainer=Color(0xfffabd2f),
     background=Color(0xff1d2021), onBackground=Color(0xffebdbb2),
-    surface=Color(0xff141617), surfaceContainerLow=Color(0xff282828), onSurface=Color(0xffebdbb2),
+    surface=Color(0xff141617), surfaceContainerLow=Color(0xff282828), surfaceContainerHigh=Color(0xff282828), onSurface=Color(0xffebdbb2),
     onSurfaceVariant=Color(0xffd5c4a1), outline=Color(0xff928374),
     outlineVariant=Color(0xff504945), error=Color(0xfffb4934)
 )
@@ -152,7 +152,7 @@ private fun Notey(dark:Boolean, changeTheme:(Boolean)->Unit) {
                     OutlinedTextField(session.query,session::search,Modifier.fillMaxWidth(),
                         shape=frame,colors=OutlinedTextFieldDefaults.colors(focusedContainerColor=paper,unfocusedContainerColor=paper),enabled=session.ready,singleLine=true,
                         leadingIcon={ Icon(painterResource(R.drawable.icon_search),null,Modifier.size(24.dp)) },
-                        placeholder={ Text("Type a title or word...") })
+                        placeholder={ Text("Type a title, word or date...") })
                     Spacer(Modifier.height(16.dp))
                     LibraryActions()
                 }
@@ -172,7 +172,9 @@ private fun Notey(dark:Boolean, changeTheme:(Boolean)->Unit) {
                                 if(trash) "Restored" else "Moved to Trash"
                             } }
                             val date = displayDate(note.modified,trash)
+                            val day = @Composable { Text(dayLabel(note.date),style=caption.copy(color=ink)) }
                             if(trash) {
+                                day()
                                 Text(date,style=caption)
                                 Action("Restore Note",R.drawable.icon_restore_note,Modifier.fillMaxWidth(),accent,action=change)
                                 Action("Delete forever",R.drawable.icon_trash,Modifier.fillMaxWidth(),fill=paper,tint=red) {
@@ -181,7 +183,10 @@ private fun Notey(dark:Boolean, changeTheme:(Boolean)->Unit) {
                             } else {
                                 HorizontalDivider(thickness=2.dp,color=line)
                                 Row(verticalAlignment=Alignment.CenterVertically) {
-                                    Text(date,Modifier.weight(1f),style=caption)
+                                    Column(Modifier.weight(1f)) {
+                                        day()
+                                        Text("Edited $date",style=caption)
+                                    }
                                     Action("Trash",R.drawable.icon_trash,fill=paper,tint=red,action=change)
                                 }
                             }
@@ -236,6 +241,26 @@ private fun displayDate(value:String,trash:Boolean):String {
 }
 
 private val words = Regex("""\S+""")
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun DiaryDate(id:String) {
+    var picking by remember(id) { mutableStateOf(false) }
+    Row(Modifier.clickable(enabled=session.ready,onClickLabel="Change date",role=Role.Button) { picking=true }
+        .heightIn(min=48.dp).padding(end=8.dp),Arrangement.spacedBy(8.dp),Alignment.CenterVertically) {
+        Icon(painterResource(R.drawable.icon_calendar),null,Modifier.size(20.dp),tint=muted)
+        Text(dayLabel(session.date),style=caption)
+    }
+    if(picking) {
+        val state=rememberDatePickerState(initialSelectedDateMillis=dayMillis(session.date))
+        DatePickerDialog({ picking=false },shape=frame,
+            dismissButton={ TextButton({ picking=false }) { Text("Cancel") } },
+            confirmButton={ TextButton({
+                state.selectedDateMillis?.let { session.changeDate(id,millisDay(it)) }
+                picking=false
+            }) { Text("Set date") } }) { DatePicker(state) }
+    }
+}
+
 /** How a block looks while it isn't being edited. Null when it looks the same as its Markdown. */
 @Composable
 private fun formatted(text:String,done:Boolean):AnnotatedString? {
@@ -295,6 +320,7 @@ private fun ColumnScope.Writing(id:String,compact:Boolean) {
                 cursorBrush=SolidColor(accent),enabled=session.ready,singleLine=true,textStyle=titleStyle.copy(color=ink),decorationBox={ field ->
                     Box { if(session.title.isEmpty()) Text("Untitled note",style=titleStyle,color=muted); field() }
                 })
+            DiaryDate(id)
             HorizontalDivider(thickness=2.dp,color=line)
             blocks.forEachIndexed { index, block -> key(fields[index]) {
                 val requester=remember { FocusRequester() }
