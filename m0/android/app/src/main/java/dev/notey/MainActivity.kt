@@ -3,6 +3,7 @@ import uniffi.notey_ffi.displayRuns
 import uniffi.notey_ffi.editorBlocks
 import uniffi.notey_ffi.newLine
 import uniffi.notey_ffi.toggleTask
+import kotlinx.coroutines.flow.first
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -170,7 +171,7 @@ private fun Notey(dark:Boolean, changeTheme:(Boolean)->Unit) {
                             }
                             val change = { session.library(trash) {
                                 it.setTrashed(note.id,!trash)
-                                if(trash) "Restored" else "Moved to Trash"
+                                if(trash) "Restored" else { session.trashed=note.id; "Saved" }
                             } }
                             val date = displayDate(note.modified,trash)
                             val day = @Composable { Text(dayLabel(note.date),style=caption.copy(color=ink)) }
@@ -196,6 +197,21 @@ private fun Notey(dark:Boolean, changeTheme:(Boolean)->Unit) {
                 }
             }
         }
+    }
+    val snackbar = remember { SnackbarHostState() }
+    val listing = notes!=null && !trash
+    LaunchedEffect(session.trashed,listing) {
+        val noteId = session.trashed
+        if(noteId!=null && listing) {
+            val undo = snackbar.showSnackbar("Moved to Trash","Undo",duration=SnackbarDuration.Long)==SnackbarResult.ActionPerformed
+            // The list may still be refreshing after the move.
+            if(undo) snapshotFlow { session.ready }.first { it }
+            if(undo) session.library(false) { it.setTrashed(noteId,false); "Restored" }
+        }
+        session.trashed = null
+    }
+    Box(Modifier.fillMaxSize().systemBarsPadding().imePadding(),Alignment.BottomCenter) {
+        SnackbarHost(snackbar) { Snackbar(it,shape=frame,containerColor=strip,contentColor=ink,actionColor=accent) }
     }
     val deleteId = confirmDeleteId
     if(trash && deleteId != null) AlertDialog(
