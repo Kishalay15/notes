@@ -20,6 +20,8 @@ object DraftSession {
         private set
     var id by mutableStateOf("")
         private set
+    var date by mutableStateOf("")
+        private set
     private lateinit var vault: LocalDraft
     private var lookup: Job? = null
     var trash by mutableStateOf(false)
@@ -101,6 +103,7 @@ object DraftSession {
             id = draft.first.noteId()
             title = draft.first.title()
             body = draft.second
+            date = vault.date()
             resetHistory()
             ready = true
             status = "Saved"
@@ -118,7 +121,11 @@ object DraftSession {
                 val snapshot = body
                 try {
                     val file = draft.first
-                    if (saves.dirty) withContext(Dispatchers.IO) { file.saveNote(sourceId, heading, snapshot) }
+                    // A blank note takes its day from the first save.
+                    if (saves.dirty) date = withContext(Dispatchers.IO) {
+                        file.saveNote(sourceId, heading, snapshot)
+                        file.date()
+                    }
                     if (!saves.saved(version)) continue
                     if (action != null) {
                         if (action.list) {
@@ -136,6 +143,7 @@ object DraftSession {
                             id = next.first
                             title = next.second
                             body = next.third
+                            date = file.date()
                             if (reset) resetHistory()
                             notes = null
                             warning = ""
@@ -207,6 +215,7 @@ object DraftSession {
                     id = vault.noteId()
                     title = vault.title()
                     body = vault.body()
+                    date = vault.date()
                     resetHistory()
                 }
                 ready = true
@@ -224,6 +233,18 @@ object DraftSession {
         caret = null
         title = text
         changed()
+    }
+
+    fun changeDate(noteId: String, day: String) {
+        if (!ready || noteId != id) return
+        scope.launch {
+            try {
+                withContext(Dispatchers.IO) { vault.setDate(noteId, day) }
+                if (noteId == id) date = day
+            } catch (e: Exception) {
+                warning = "Date not changed · ${e.message}"
+            }
+        }
     }
 
     fun move(to: TextRange) { caret = to }

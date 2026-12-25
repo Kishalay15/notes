@@ -85,6 +85,7 @@ pub struct NoteEntry {
     pub title: String,
     pub excerpt: String,
     pub modified: String,
+    pub date: String,
 }
 
 #[uniffi::export]
@@ -104,11 +105,18 @@ impl LocalDraft {
                 title: e.title,
                 modified: e.modified,
                 excerpt: e.excerpt,
+                date: e.date,
             })
             .collect())
     }
     pub fn select(&self, target: Option<String>) -> Result<(), StorageError> {
         Ok(self.0.lock().unwrap().select(target.as_deref())?)
+    }
+    pub fn date(&self) -> String {
+        self.0.lock().unwrap().date()
+    }
+    pub fn set_date(&self, id: String, day: String) -> Result<(), StorageError> {
+        Ok(self.0.lock().unwrap().set_date(&id, &day)?)
     }
     pub fn save_note(&self, id: String, title: String, text: String) -> Result<(), StorageError> {
         Ok(self.0.lock().unwrap().save_note(&id, &title, &text)?)
@@ -127,6 +135,7 @@ impl LocalDraft {
                 title: e.title,
                 modified: e.modified,
                 excerpt: e.excerpt,
+                date: e.date,
             })
             .collect())
     }

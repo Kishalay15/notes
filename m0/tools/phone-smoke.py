@@ -1,4 +1,5 @@
 """Run on an unlocked test phone with a Notey Review installation."""
+from datetime import date,timedelta
 import re
 import subprocess
 import sys
@@ -89,7 +90,7 @@ def card_action(label):
         items=nodes()
         for card in reversed(items):
             labels=[n.get("text") for n in card.iter() if n.get("text")]
-            if token not in labels or label not in labels or len(labels)>5:
+            if token not in labels or label not in labels or len(labels)>6:
                 continue
             action=next(n for n in card.iter() if n.get("text")==label)
             if "NoteyQA" in labels[0] and labels[0]==token:
@@ -183,7 +184,7 @@ for theme in themes:
     touch(theme)
 touch("Backup")
 touch("Close")
-touch("Type a title or word...")
+touch("Type a title, word or date...")
 type_text(token)
 find(token)
 card_action("Trash")
@@ -195,4 +196,24 @@ find("Restored")
 touch("All Notes")
 touch(token)
 find("Tea")
+print("Checking the diary date",flush=True)
+today=date.fromisoformat(shell("date +%F").strip())
+past=today-timedelta(days=1)
+label=lambda day: f"{day:%a}, {day.day} {day:%b %Y}"
+touch(label(today))
+time.sleep(1)
+if past.month!=today.month:
+    touch("Change to previous month")
+    time.sleep(1)
+# The calendar names days in the phone's own order, such as "Thursday, 24 December 2026".
+wanted={f"{past:%A}",str(past.day),f"{past:%B}",str(past.year)}
+tap(next(i for i in nodes() if wanted<=set(re.findall(r"\w+",(i.get("text") or "")+" "+(i.get("content-desc") or "")))))
+touch("Set date")
+find(label(past))
+relaunch()
+find(label(past))
+touch("All Notes")
+touch("Type a title, word or date...")
+type_text("yesterday")
+find(token)
 print("PASS",flush=True)
