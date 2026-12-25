@@ -2,7 +2,7 @@
 use chrono::{DateTime, Local, NaiveDate};
 use serde_json::Value;
 
-pub(super) fn today() -> NaiveDate {
+pub fn today() -> NaiveDate {
     Local::now().date_naive()
 }
 

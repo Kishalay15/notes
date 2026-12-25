@@ -64,6 +64,7 @@ slint::slint! {
         in-out property <string> text;
         in property <string> hint;
         in property <bool> search;
+        in property <length> end-space: 12px;
         in property <bool> enabled: true;
         callback key(KeyEvent) -> EventResult;
         callback edited(string);
@@ -74,7 +75,7 @@ slint::slint! {
         if search: Image { x: 12px; width: 24px; source: @image-url("../assets/icons/icon_search.svg"); colorize: Theme.support; image-fit: contain; }
         if text == "": Text { x: input.x; width: input.width; text: root.hint; overflow: elide; color: Theme.support; vertical-alignment: center; }
         input := TextInput {
-            x: root.search ? 48px : 12px; width: parent.width - self.x - 12px; height: parent.height;
+            x: root.search ? 48px : 12px; width: parent.width - self.x - root.end-space; height: parent.height;
             vertical-alignment: center; enabled: root.enabled; single-line: true;
             accessible-label: root.hint; color: Theme.ink; text <=> root.text;
             key-pressed(e) => { root.key(e) }
@@ -86,6 +87,7 @@ slint::slint! {
         in property <string> font-family: "Pixelify Sans";
         in property <image> glyph;
         in property <bool> enabled: true;
+        in property <bool> icon-only;
         in property <bool> selected;
         in property <bool> primary;
         in property <bool> danger;
@@ -110,7 +112,7 @@ slint::slint! {
         HorizontalLayout {
             padding-left: 16px; padding-right: 16px; spacing: 8px;
             Image { source: root.glyph; width: 20px; colorize: root.ink; image-fit: contain; }
-            Label { text: root.label; color: root.ink; font-family: root.font-family; }
+            if !root.icon-only: Label { text: root.label; color: root.ink; font-family: root.font-family; }
         }
         hit := TouchArea { enabled: root.enabled; clicked => { root.clicked(); } }
     }
@@ -158,6 +160,19 @@ slint::slint! {
         in-out property <bool> confirm-empty;
         in property <bool> searching;
         in-out property <string> query;
+        pure callback today() -> Date;
+        // The calendar either finds notes by day or changes the open note's day.
+        property <bool> finding-day;
+        property <Date> picked-from;
+        function pick-day(find: bool) {
+            // The calendar follows the system theme unless told about the user's choice.
+            if root.dark != (Palette.color-scheme != ColorScheme.light) {
+                Palette.color-scheme = root.dark ? ColorScheme.dark : ColorScheme.light;
+            }
+            root.finding-day = find;
+            root.picked-from = find ? root.today() : root.day-date;
+            calendar.show();
+        }
         in-out property <bool> files;
         in property <[NoteItem]> notes;
         in-out property <string> heading;
@@ -227,11 +242,16 @@ slint::slint! {
         default-font-size: 16px;
         icon: @image-url("../assets/logo.png");
         calendar := DatePickerPopup {
-            title: "Note date"; date: root.day-date; close-policy: close-on-click-outside;
+            title: root.finding-day ? "Find notes by date" : "Note date"; date: root.picked-from; close-policy: close-on-click-outside;
             x: (root.width - self.width) / 2; y: max(0px, (root.height - self.height) / 2);
             canceled => { calendar.close(); }
             accepted(d) => {
                 calendar.close();
+                if root.finding-day {
+                    root.query = d.day + " " + ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"][d.month - 1] + " " + d.year;
+                    root.navigate("search:" + root.query);
+                    return;
+                }
                 root.navigate("date:" + d.year + (d.month < 10 ? "-0" : "-") + d.month + (d.day < 10 ? "-0" : "-") + d.day);
             }
         }
@@ -345,12 +365,16 @@ slint::slint! {
                 if root.listing && !root.in-trash: VerticalLayout {
                     height: 80px; spacing: 8px;
                     Label { text: "Search your notes"; }
-                    EntryField { search: true; hint: "Type a title, word or date, like 25 Dec...";
+                    EntryField { search: true; end-space: 64px; hint: "Type a title, word or date, like 25 Dec...";
                         property <int> seek: root.seek;
                         init => { if root.seek > 0 { self.focus(); } }
                         changed seek => { if root.seek > 0 { self.focus(); } }
                         text <=> root.query; enabled: !root.busy || root.searching;
-                        edited(t) => { root.navigate("search:" + t); } }
+                        edited(t) => { root.navigate("search:" + t); }
+                        Action { x: parent.width - self.width - 2px; y: 2px; width: 52px; icon-only: true;
+                            label: "Find notes by date"; glyph: @image-url("../assets/icons/icon_calendar.svg");
+                            enabled: !root.busy || root.searching; clicked => { root.pick-day(true); } }
+                    }
                 }
                 if root.listing && root.notes.length == 0: Text { height: 32px; color: Theme.ink;
                     text: root.in-trash ? "Trash is empty." : "No notes match your search.";
@@ -436,13 +460,7 @@ slint::slint! {
                             }
                             HorizontalLayout { alignment: start; spacing: 16px;
                                 Action { label: root.day-label; font-family: "JetBrains Mono"; glyph: @image-url("../assets/icons/icon_calendar.svg"); enabled: !root.busy;
-                                    clicked => {
-                                        // The calendar follows the system theme unless told about the user's choice.
-                                        if root.dark != (Palette.color-scheme != ColorScheme.light) {
-                                            Palette.color-scheme = root.dark ? ColorScheme.dark : ColorScheme.light;
-                                        }
-                                        calendar.show();
-                                    } }
+                                    clicked => { root.pick-day(false); } }
                                 Text { text: ">_ " + root.modified; color: Theme.support; font-size: 14px; vertical-alignment: center; }
                             }
                             Rectangle { height: 2px; background: Theme.line; }
@@ -749,6 +767,7 @@ fn find_all(rows: &[Line], needle: &str) -> Vec<(i32, i32, i32)> {
 
 fn editor() -> Result<Editor, slint::PlatformError> {
     let ui = Editor::new()?;
+    ui.on_today(|| storage::calendar_day(&notey_core::vault::today().to_string()));
     let weak = ui.as_weak();
     ui.on_valid_title(move |text| {
         let valid = text.chars().count() <= 200 && !text.contains(['\n', '\r']);

@@ -47,14 +47,18 @@ impl Snapshot {
     }
 }
 
-fn show_day(ui: &Editor, day: &str) {
+pub fn calendar_day(day: &str) -> super::Date {
     let mut parts = day.splitn(3, '-').map(|p| p.parse().unwrap_or_default());
     let mut next = || parts.next().unwrap_or_default();
-    ui.set_day_date(super::Date {
+    super::Date {
         year: next(),
         month: next(),
         day: next(),
-    });
+    }
+}
+
+fn show_day(ui: &Editor, day: &str) {
+    ui.set_day_date(calendar_day(day));
     ui.set_day_label(notey_core::vault::day_label(day).into());
     ui.set_day(day.into());
 }

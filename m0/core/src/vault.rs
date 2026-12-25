@@ -436,7 +436,7 @@ mod tests {
 mod catalog;
 mod day;
 mod transfer;
-pub use day::day_label;
+pub use day::{day_label, today};
 pub use transfer::ImportReport;
 
 mod recovery;
