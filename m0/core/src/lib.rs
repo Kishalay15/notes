@@ -73,6 +73,7 @@ mod tests {
 }
 pub mod edit;
 pub mod history;
+pub mod shown;
 pub mod vault;
 
 #[derive(Default)]

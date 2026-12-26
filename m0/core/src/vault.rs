@@ -524,22 +524,19 @@ pub fn relative_date(value: &str) -> String {
 
 // Keep Markdown intact on disk and in FTS. Cards only show readable text.
 fn card_excerpt(source: &str) -> String {
-    crate::preview(source)
-        .into_iter()
-        .map(|r| {
-            if r.code || r.task.is_some() {
-                return r.text;
-            }
-            let hashes = r.text.bytes().take_while(|c| *c == b'#').count();
-            if (1..=6).contains(&hashes) && r.text[hashes..].starts_with(' ') {
-                &r.text[hashes + 1..]
-            } else {
-                r.text
-            }
-        })
+    crate::shown::show(source, false)
+        .text
+        .lines()
+        .map(|line| line.trim_start().trim_start_matches(['☐', '☑']))
         .flat_map(str::split_whitespace)
         .collect::<Vec<_>>()
         .join(" ")
+}
+
+#[test]
+fn excerpts_show_no_symbols() {
+    let source = "- a **b**\n[c](https://x.y) 2\\*3\n- [x] d";
+    assert_eq!(card_excerpt(source), "• a b c 2*3 d");
 }
 
 #[test]
