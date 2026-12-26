@@ -1,8 +1,9 @@
 //! Note text as a person sees it, without Markdown symbols, and the way back to the source.
 //! All positions at this boundary are UTF-8 byte offsets.
 
-use crate::edit::list_marker;
+use crate::edit::{BlockKind, list_marker};
 use pulldown_cmark::{CodeBlockKind, Event, LinkType, Options, Parser, Tag, TagEnd};
+use std::ops::Range;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Styles {
@@ -327,7 +328,7 @@ struct Letter<'a> {
     styles: Styles,
     /// How the note already spells it. Empty when it was just typed.
     raw: &'a str,
-    /// Where it ends in the text the keyboard sent.
+    /// Where it ends, in the source or in the text the keyboard sent.
     at: usize,
 }
 
@@ -345,7 +346,7 @@ struct Draft<'a> {
 /// The returned caret is a source offset in the whole note.
 pub fn type_into(
     source: &str,
-    block: std::ops::Range<usize>,
+    block: Range<usize>,
     new: &str,
     caret: usize,
     typing: Option<&Styles>,
@@ -416,40 +417,69 @@ pub fn type_into(
         right = left;
     }
 
-    let letters = |atoms: &[Atom], mut at: usize| -> Vec<Letter<'_>> {
-        let letter = |a: &Atom| {
-            at += a.c.len_utf8();
-            Letter {
-                c: a.c,
-                styles: a.styles.clone(),
-                raw: &body[a.start..a.end],
-                at,
-            }
-        };
-        atoms.iter().map(letter).collect()
+    let letters = |atoms: &[Atom], mut at: usize| {
+        let mut letters = letters(atoms, body);
+        for letter in &mut letters {
+            at += letter.c.len_utf8();
+            letter.at = at;
+        }
+        letters
     };
     let mut before = letters(&head.content, starts[first] + head_sign);
     before.retain(|l| l.at <= starts[first] + left);
     let mut after = letters(&foot.content, starts[last] + foot_sign);
     after.retain(|l| l.at > starts[last] + right);
-    let next = after.first().map(|l| &l.styles);
     let replaced = letters(&head.content, starts[first] + head_sign);
     let replaced = replaced
         .iter()
         .find(|l| l.at > starts[first] + left && from < to);
-    let mut look = match (typing, replaced, before.last()) {
-        (Some(styles), ..) => styles.clone(),
-        (_, Some(letter), _) => letter.styles.clone(),
-        (_, _, Some(letter)) => {
-            let mut styles = letter.styles.clone();
-            styles.code &= next.is_some_and(|n| n.code);
-            styles.link = styles
-                .link
-                .filter(|link| next.is_some_and(|n| n.link.as_ref() == Some(link)));
-            styles
-        }
-        _ => Styles::default(),
+    let mut look = match (typing, replaced) {
+        (Some(styles), _) => styles.clone(),
+        (_, Some(letter)) => letter.styles.clone(),
+        _ => look(
+            head,
+            before
+                .len()
+                .checked_sub(1)
+                .map_or(0, |i| head.content[i].end),
+        ),
     };
+
+    // Enter continues a list, and ends it on an empty item.
+    let inner_head = inner && first == 0;
+    let line_start = if inner_head {
+        source[..block.start].rfind('\n').map_or(0, |n| n + 1)
+    } else {
+        block.start + head.start
+    };
+    let marker = if inner_head {
+        &source[line_start..block.start]
+    } else {
+        head.prefix
+    };
+    let mut next = String::new();
+    if let Some((spaces, item)) = list_marker(marker)
+        && matches!(typed, "\n" | "\r\n")
+        && !head.code
+        && left >= head_sign
+    {
+        if head.content.is_empty() && from == to {
+            let mut text = source.to_string();
+            text.replace_range(line_start..block.start + head.start + head.body.len(), "");
+            return Ok(Edited {
+                text,
+                start: line_start,
+                end: line_start,
+                typing: None,
+            });
+        }
+        let item = if kind(item) == BlockKind::Checklist {
+            "- [ ] "
+        } else {
+            item
+        };
+        next = " ".repeat(spaces) + item;
+    }
 
     let keeps_foot = right == 0 && (typed.ends_with('\n') || typed.is_empty() && left == 0);
     let kept = before.len();
@@ -494,6 +524,9 @@ pub fn type_into(
     draft.content.append(&mut after);
     if keeps_foot {
         draft.prefix = foot.prefix.into();
+    }
+    if !next.is_empty() {
+        draft.prefix = next;
     }
 
     let count = drafts.len();
@@ -542,12 +575,26 @@ pub fn type_into(
     } else {
         Some(look)
     };
-    Ok(Edited {
+    let mut edited = Edited {
         text: out,
         start,
         end: start,
         typing,
-    })
+    };
+    if old.matches('\n').count() != new.matches('\n').count() && !head.code {
+        renumber(&mut edited, line_start);
+    }
+    Ok(edited)
+}
+
+fn letters<'a>(atoms: &[Atom], source: &'a str) -> Vec<Letter<'a>> {
+    let letter = |a: &Atom| Letter {
+        c: a.c,
+        styles: a.styles.clone(),
+        raw: &source[a.start..a.end],
+        at: a.end,
+    };
+    atoms.iter().map(letter).collect()
 }
 
 fn common(a: impl Iterator<Item = u8>, b: impl Iterator<Item = u8>) -> usize {
@@ -595,7 +642,14 @@ fn write(prefix: &str, content: &[Letter], inner: bool) -> (String, Vec<Atom>) {
     settle(&mut trimmed, soft);
     let mut plain = content.to_vec();
     plain.iter_mut().for_each(|l| l.styles = Styles::default());
-    for letters in [&tidy, &trimmed, &plain] {
+    // Overlapping styles can be written when the space between them has none.
+    let mut apart = tidy.clone();
+    for i in 1..apart.len().max(1) - 1 {
+        if space(apart[i].c) && apart[i - 1].styles != apart[i + 1].styles {
+            apart[i].styles = Styles::default();
+        }
+    }
+    for letters in [&tidy, &apart, &trimmed, &plain] {
         for escape in [Escape::Never, Escape::Typed, Escape::All] {
             for italic in ['*', '_'] {
                 let text = spell(letters, escape, italic);
@@ -649,6 +703,24 @@ enum Escape {
     All,
 }
 
+/// The closing marks a look needs. A link's opening mark is `[`.
+fn marks(styles: &Styles, italic: char) -> Vec<(usize, String)> {
+    let link = styles.link.as_ref().map(|url| {
+        let odd = url.contains(|c: char| c.is_whitespace() || "()".contains(c));
+        if odd {
+            format!("](<{url}>)")
+        } else {
+            format!("]({url})")
+        }
+    });
+    let bold = styles.bold.then(|| "**".into());
+    let slanted = styles.italic.then(|| italic.into());
+    let struck = styles.strike.then(|| "~~".into());
+    let all = [link, bold, slanted, struck].into_iter().enumerate();
+    all.filter_map(|(level, mark)| Some((level, mark?)))
+        .collect()
+}
+
 /// Writes letters with their marks.
 fn spell(letters: &[Letter], escape: Escape, italic: char) -> String {
     let mut out = String::new();
@@ -657,30 +729,23 @@ fn spell(letters: &[Letter], escape: Escape, italic: char) -> String {
     let mut i = 0;
     while i < letters.len() {
         let styles = &letters[i].styles;
-        let wanted = [
-            styles.link.as_ref().map(|url| {
-                let odd = url.contains(|c: char| c.is_whitespace() || "()".contains(c));
-                if odd {
-                    format!("](<{url}>)")
-                } else {
-                    format!("]({url})")
-                }
-            }),
-            styles.bold.then(|| "**".into()),
-            styles.italic.then(|| italic.into()),
-            styles.strike.then(|| "~~".into()),
-        ];
-        let wanted: Vec<_> = (wanted.into_iter().enumerate())
-            .filter_map(|(level, mark)| Some((level, mark?)))
-            .collect();
-        let shared = open.iter().zip(&wanted).take_while(|(a, b)| a == b).count();
-        open.drain(shared..)
-            .rev()
-            .for_each(|(_, mark)| out.push_str(&mark));
-        for (level, mark) in &wanted[shared..] {
-            out.push_str(if *level == 0 { "[" } else { mark });
+        if i == 0 || letters[i - 1].styles != *styles {
+            let mut wanted = marks(styles, italic);
+            let shared = open.iter().take_while(|mark| wanted.contains(mark)).count();
+            for (_, mark) in open.drain(shared..).rev() {
+                out.push_str(&mark);
+            }
+            wanted.retain(|mark| !open.contains(mark));
+            // What lasts longest goes outside, so it need not close and open again.
+            wanted.sort_by_cached_key(|mark| {
+                let lasts = |l: &&Letter| marks(&l.styles, italic).contains(mark);
+                std::cmp::Reverse(letters[i..].iter().take_while(lasts).count())
+            });
+            for (level, mark) in wanted {
+                out.push_str(if level == 0 { "[" } else { &mark });
+                open.push((level, mark));
+            }
         }
-        open = wanted;
         if styles.code {
             let end = i + letters[i..]
                 .iter()
@@ -719,6 +784,480 @@ fn spell(letters: &[Letter], escape: Escape, italic: char) -> String {
         .rev()
         .for_each(|(_, mark)| out.push_str(&mark));
     out
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Button {
+    Heading,
+    Bullets,
+    Numbers,
+    Checklist,
+    Quote,
+    Bold,
+    Italic,
+    Strike,
+    Code,
+    Link(String),
+    Unlink,
+    Divider,
+    MoveIn,
+    MoveOut,
+}
+
+impl Button {
+    fn marker(&self) -> Option<&'static str> {
+        Some(match self {
+            Button::Heading => "# ",
+            Button::Bullets => "- ",
+            Button::Numbers => "1. ",
+            Button::Checklist => "- [ ] ",
+            Button::Quote => "> ",
+            _ => return None,
+        })
+    }
+
+    fn flag(&self) -> Option<fn(&mut Styles) -> &mut bool> {
+        Some(match self {
+            Button::Bold => |s| &mut s.bold,
+            Button::Italic => |s| &mut s.italic,
+            Button::Strike => |s| &mut s.strike,
+            Button::Code => |s| &mut s.code,
+            _ => return None,
+        })
+    }
+}
+
+/// `selection` is in source bytes of the whole note. Without one, line buttons add a line at the end.
+pub fn press(
+    source: &str,
+    selection: Option<Range<usize>>,
+    typing: Option<&Styles>,
+    button: Button,
+) -> Result<Edited, String> {
+    let Some(range) = selection else {
+        let gap = button.marker().is_some() && !source.is_empty() && !source.ends_with('\n');
+        let source = format!("{source}{}", if gap { "\n" } else { "" });
+        return press(&source, Some(source.len()..source.len()), typing, button);
+    };
+    source.get(range.clone()).ok_or("invalid selection")?;
+    let all = lines(source, false);
+    let picked = pick(&all, &range);
+    if picked.clone().all(|i| all[i].code) {
+        return Err("cannot format a code block".into());
+    }
+    let top = all[picked.start].start;
+
+    if button == Button::Divider {
+        let last = picked.end - 1;
+        let blank = |i: usize| all[i].body.trim().is_empty();
+        let rule = match (blank(last), last > 0 && !blank(last - 1)) {
+            (false, _) => "\n\n---",
+            (_, true) => "\n---",
+            _ => "---",
+        };
+        let end = all[last].start + all[last].body.len();
+        let eol = if all[last].eol.is_empty() {
+            "\n"
+        } else {
+            all[last].eol
+        };
+        let rest = &source[end + all[last].eol.len()..];
+        let at = end + rule.len() + eol.len();
+        let text = [&source[..end], rule, eol, rest].concat();
+        return Ok(Edited {
+            text,
+            start: at,
+            end: at,
+            typing: None,
+        });
+    }
+
+    if let Some(marker) = button.marker() {
+        let usable = |i: &usize| !all[*i].code && !is_rule(all[*i].prefix);
+        let mut targets: Vec<usize> = picked.clone().filter(usable).collect();
+        if targets.iter().any(|i| !all[*i].body.trim().is_empty()) {
+            targets.retain(|i| !all[*i].body.trim().is_empty());
+        }
+        if targets.is_empty() {
+            return Err("nothing to format".into());
+        }
+        let wanted = kind(marker);
+        let on = targets.iter().all(|i| {
+            let kind = kind(all[*i].prefix);
+            kind == wanted
+                || matches!(
+                    (kind, wanted),
+                    (BlockKind::Heading(_), BlockKind::Heading(_))
+                )
+        });
+        let mut edited = rewrite(source, &all, picked.clone(), &range, |i, letters| {
+            if !targets.contains(&i) {
+                return None;
+            }
+            if on {
+                return Some(String::new());
+            }
+            let mut spaces = indent(all[i].prefix);
+            if all[i].prefix.is_empty() {
+                spaces = letters.iter().take_while(|l| l.c == ' ').count();
+                letters.drain(..spaces);
+            }
+            let nests = !matches!(button, Button::Heading | Button::Quote);
+            Some(" ".repeat(if nests { spaces.min(MAX_INDENT) } else { 0 }) + marker)
+        });
+        renumber(&mut edited, top);
+        return Ok(edited);
+    }
+
+    if matches!(button, Button::MoveIn | Button::MoveOut) {
+        let (can_in, can_out) = movable(&all, picked.clone());
+        if !(if button == Button::MoveIn {
+            can_in
+        } else {
+            can_out
+        }) {
+            return Err("cannot move this line".into());
+        }
+        let mut edited = rewrite(source, &all, picked, &range, |i, _| {
+            let (spaces, marker) = list_marker(all[i].prefix)?;
+            let spaces = match button {
+                Button::MoveIn => (spaces + 2).min(MAX_INDENT),
+                _ => spaces.saturating_sub(2),
+            };
+            let marker = if kind(marker) == BlockKind::NumberedList {
+                "1. "
+            } else {
+                marker
+            };
+            Some(" ".repeat(spaces) + marker)
+        });
+        renumber(&mut edited, top);
+        return Ok(edited);
+    }
+
+    if let Some(flag) = button.flag() {
+        if range.is_empty() {
+            let mut look = typing
+                .cloned()
+                .unwrap_or_else(|| look(&all[picked.start], range.start));
+            *flag(&mut look) ^= true;
+            return Ok(Edited {
+                text: source.into(),
+                start: range.start,
+                end: range.start,
+                typing: Some(look),
+            });
+        }
+        let on = selected(&all[picked.clone()], &range).all(|a| *flag(&mut a.styles.clone()));
+        return Ok(rewrite(source, &all, picked, &range, |i, letters| {
+            let inside = letters
+                .iter_mut()
+                .filter(|l| l.at > range.start && l.at <= range.end);
+            inside.for_each(|l| *flag(&mut l.styles) = !on);
+            Some(all[i].prefix.into())
+        }));
+    }
+
+    let url = match &button {
+        Button::Link(url) => Some(web_address(url)?),
+        _ => None,
+    };
+    let around = linked(&all[picked.start], &range);
+    if url.is_none() && around.is_none() && range.is_empty() {
+        return Err("no link here".into());
+    }
+    Ok(rewrite(source, &all, picked, &range, |i, letters| {
+        let mut inside = range.clone();
+        if range.is_empty() {
+            if let Some((_, link)) = &around {
+                inside = link.clone();
+            } else {
+                let at = letters.iter().take_while(|l| l.at <= range.start).count();
+                let new = url.iter().flat_map(|url| url.chars()).map(|c| Letter {
+                    c,
+                    styles: Styles {
+                        link: url.clone(),
+                        ..Styles::default()
+                    },
+                    raw: "",
+                    at: range.start,
+                });
+                letters.splice(at..at, new);
+                return Some(all[i].prefix.into());
+            }
+        }
+        for letter in letters
+            .iter_mut()
+            .filter(|l| l.at > inside.start && l.at <= inside.end)
+        {
+            letter.styles.link = url.clone();
+        }
+        Some(all[i].prefix.into())
+    }))
+}
+
+const MAX_INDENT: usize = 6;
+
+/// What the buttons should show for the caret or selection.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Active {
+    pub kind: BlockKind,
+    /// `link` is the link the caret is in, though typing there may not continue it.
+    pub styles: Styles,
+    pub can_move_in: bool,
+    pub can_move_out: bool,
+}
+
+pub fn active(source: &str, selection: Option<Range<usize>>, typing: Option<&Styles>) -> Active {
+    let mut out = Active {
+        kind: BlockKind::Paragraph,
+        styles: typing.cloned().unwrap_or_default(),
+        can_move_in: false,
+        can_move_out: false,
+    };
+    let Some(range) = selection.filter(|r| source.get(r.clone()).is_some()) else {
+        return out;
+    };
+    let all = lines(source, false);
+    let picked = pick(&all, &range);
+    let line = &all[picked.start];
+    out.kind = if line.code {
+        BlockKind::CodeBlock
+    } else {
+        kind(line.prefix)
+    };
+    (out.can_move_in, out.can_move_out) = movable(&all, picked.clone());
+    if range.is_empty() {
+        if typing.is_none() {
+            out.styles = look(line, range.start);
+        }
+    } else {
+        let every = |flag: fn(&Styles) -> bool| {
+            let mut letters = selected(&all[picked.clone()], &range).peekable();
+            letters.peek().is_some() && letters.all(|a| flag(&a.styles))
+        };
+        out.styles.bold = every(|s| s.bold);
+        out.styles.italic = every(|s| s.italic);
+        out.styles.strike = every(|s| s.strike);
+        out.styles.code = every(|s| s.code);
+    }
+    out.styles.link = linked(line, &range).map(|(url, _)| url);
+    out
+}
+
+/// The lines a selection touches. One ending at the start of a line does not touch it.
+fn pick(all: &[Line], range: &Range<usize>) -> Range<usize> {
+    let at = |pos: usize| all.partition_point(|l| l.start <= pos) - 1;
+    let (first, last) = (at(range.start), at(range.end));
+    first..last + usize::from(last == first || range.end > all[last].start)
+}
+
+fn is_rule(marker: &str) -> bool {
+    prefix(marker).1.starts_with('─')
+}
+
+fn kind(marker: &str) -> BlockKind {
+    match marker.trim_start_matches(' ') {
+        "" => BlockKind::Paragraph,
+        "- " | "* " => BlockKind::BulletList,
+        m if m.starts_with('#') => BlockKind::Heading(m.len() as u8 - 1),
+        m if m.starts_with('>') => BlockKind::Quote,
+        m if m.starts_with("- [") => BlockKind::Checklist,
+        m if m.starts_with(|c: char| c.is_ascii_digit()) => BlockKind::NumberedList,
+        _ => BlockKind::Paragraph,
+    }
+}
+
+/// Selected letters, spaces aside.
+fn selected<'a>(lines: &'a [Line], range: &'a Range<usize>) -> impl Iterator<Item = &'a Atom> {
+    let letters = lines.iter().filter(|l| !l.code).flat_map(|l| &l.content);
+    letters.filter(|a| a.end > range.start && a.end <= range.end && !a.c.is_whitespace())
+}
+
+/// How text typed at `at` continues the line. Nothing would lead out of a link or code again, so those end.
+fn look(line: &Line, at: usize) -> Styles {
+    let split = line.content.partition_point(|a| a.end <= at);
+    let before = split.checked_sub(1).map(|i| &line.content[i].styles);
+    let mut look = before.cloned().unwrap_or_default();
+    let next = line.content.get(split).map(|a| &a.styles);
+    look.code &= next.is_some_and(|n| n.code);
+    look.link = look
+        .link
+        .filter(|url| next.is_some_and(|n| n.link.as_ref() == Some(url)));
+    look
+}
+
+/// The link at the caret or start of the selection, and the source it covers.
+fn linked(line: &Line, range: &Range<usize>) -> Option<(String, Range<usize>)> {
+    let split = line.content.partition_point(|a| a.end <= range.start);
+    let link = |i: usize| line.content.get(i)?.styles.link.as_ref();
+    let at = [split, split.wrapping_sub(1)]
+        .into_iter()
+        .find(|i| link(*i).is_some())?;
+    if at < split && !range.is_empty() {
+        return None;
+    }
+    let url = link(at)?;
+    let first = (0..at)
+        .rev()
+        .take_while(|i| link(*i) == Some(url))
+        .last()
+        .unwrap_or(at);
+    let last = (at..line.content.len())
+        .take_while(|i| link(*i) == Some(url))
+        .last()?;
+    Some((
+        url.clone(),
+        line.content[first].start..line.content[last].end,
+    ))
+}
+
+/// Whether the lines can move in and out. An item can only go under one above it.
+fn movable(all: &[Line], picked: Range<usize>) -> (bool, bool) {
+    let level = |i: usize| list_marker(all[i].prefix).map(|(indent, _)| indent);
+    let mut items = picked.filter_map(|i| Some((i, level(i)?)));
+    let Some((first, spaces)) = items.next() else {
+        return (false, false);
+    };
+    let parent = first.checked_sub(1).and_then(level);
+    let can_in = spaces < MAX_INDENT && parent.is_some_and(|p| p >= spaces);
+    (can_in, spaces > 0 || items.any(|(_, spaces)| spaces > 0))
+}
+
+fn web_address(typed: &str) -> Result<String, String> {
+    let typed = typed.trim();
+    let named = typed
+        .split_once(':')
+        .is_some_and(|(scheme, _)| !scheme.contains(['.', '/']));
+    let url = if named {
+        typed.into()
+    } else {
+        format!("https://{typed}")
+    };
+    if typed.is_empty()
+        || typed.contains(|c: char| c.is_whitespace() || c.is_control())
+        || !safe_link(&url)
+    {
+        return Err("not a web address".into());
+    }
+    Ok(url)
+}
+
+/// Gives the picked lines a new marker and letters. `change` returns the marker, or `None` to leave a line alone.
+fn rewrite<'a>(
+    source: &'a str,
+    all: &[Line],
+    picked: Range<usize>,
+    range: &Range<usize>,
+    mut change: impl FnMut(usize, &mut Vec<Letter<'a>>) -> Option<String>,
+) -> Edited {
+    let last = &all[picked.end - 1];
+    let rest = last.start + last.body.len();
+    let mut text = String::from(&source[..all[picked.start].start]);
+    let (mut start, mut end) = (0, 0);
+    for i in picked.clone() {
+        let line = &all[i];
+        let mut letters = letters(&line.content, source);
+        let changed = if line.code {
+            None
+        } else {
+            change(i, &mut letters)
+        };
+        let changed = changed.map(|prefix| {
+            let (text, atoms) = write(&prefix, &letters, false);
+            (prefix, text, atoms)
+        });
+        let place = |at: usize| match &changed {
+            None => at.clamp(line.start, line.start + line.body.len()) - line.start,
+            Some((prefix, _, atoms)) => {
+                let before = letters.iter().take_while(|l| l.at <= at).count();
+                let atom = before.checked_sub(1).and_then(|i| atoms.get(i));
+                atom.map_or(prefix.len(), |a| a.end)
+            }
+        };
+        if i == picked.start {
+            start = text.len() + place(range.start);
+        }
+        end = text.len() + place(range.end);
+        match &changed {
+            None => text.push_str(line.body),
+            Some((prefix, content, _)) => text.extend([prefix.as_str(), content]),
+        }
+        if i + 1 < picked.end {
+            text.push_str(line.eol);
+        }
+    }
+    let end = end.max(start);
+    text.push_str(&source[rest..]);
+    Edited {
+        text,
+        start,
+        end,
+        typing: None,
+    }
+}
+
+/// Counts numbered items on from the first of their list. Items above `from` keep their numbers.
+fn renumber(edited: &mut Edited, from: usize) {
+    let text = &edited.text;
+    let mut top = from;
+    while top > 0 {
+        let above = text[..top - 1].rfind('\n').map_or(0, |n| n + 1);
+        if list_marker(&text[above..top]).is_none() {
+            break;
+        }
+        top = above;
+    }
+    let (start, end) = (edited.start, edited.end);
+    let mut out = String::new();
+    let mut counts: Vec<(usize, u64)> = vec![];
+    let mut at = top;
+    for line in text[top..].split_inclusive('\n') {
+        let item = list_marker(line);
+        let fence = ["```", "~~~"]
+            .iter()
+            .any(|f| line.trim_start().starts_with(f));
+        if fence || item.is_none() && at >= end {
+            break;
+        }
+        let mut digits = 0..0;
+        let mut number = String::new();
+        if let Some((indent, marker)) = item {
+            counts.retain(|(level, _)| *level <= indent);
+            let count = counts.iter().position(|(level, _)| *level == indent);
+            let old = marker
+                .strip_suffix(". ")
+                .and_then(|n| n.parse::<u64>().ok());
+            match (count, old) {
+                (Some(i), Some(old)) => {
+                    let next = counts[i].1.saturating_add(1);
+                    counts[i].1 = if at < from { old } else { next };
+                    if counts[i].1 != old {
+                        digits = indent..indent + marker.len() - 2;
+                        number = next.to_string();
+                    }
+                }
+                (None, Some(old)) => counts.push((indent, old)),
+                (Some(i), None) => drop(counts.remove(i)),
+                _ => (),
+            }
+        } else if !line.trim().is_empty() {
+            counts.clear();
+        }
+        out.push_str(&line[..digits.start]);
+        out.push_str(&number);
+        out.push_str(&line[digits.end..]);
+        at += line.len();
+        let moved = |old: usize| old + top + out.len() - at;
+        // Carets stand after the marker of their line.
+        if (at - line.len()..=at).contains(&start) {
+            edited.start = moved(start);
+        }
+        if (at - line.len()..=at).contains(&end) {
+            edited.end = moved(end);
+        }
+    }
+    edited.text.replace_range(top..at, &out);
 }
 
 #[cfg(test)]
@@ -793,9 +1332,9 @@ mod tests {
             let at = caret + c.len_utf8();
             let edited = type_into(&text, 0..text.len(), &new, at, typing.as_ref()).unwrap();
             let shown = show(&edited.text, false);
-            // A space can turn the start of a line into a marker.
+            // A space can turn the start of a line into a marker, and Enter continues a list.
             assert!(
-                shown.text == new || c == ' ',
+                shown.text == new || " \n".contains(c),
                 "{new:?} became {:?}",
                 edited.text
             );
@@ -903,7 +1442,7 @@ mod tests {
         };
         // Markers may come and go, and a joined line loses its own.
         let letters = |s: &str| {
-            let s = s.replace(|c| "•│☐☑─12. \r".contains(c), "");
+            let s = s.replace(|c: char| "•│☐☑─. \r".contains(c) || c.is_ascii_digit(), "");
             let lines = s
                 .lines()
                 .map(|l| l.trim_start_matches(|c| "-*#>[]".contains(c)));
@@ -952,9 +1491,187 @@ mod tests {
                 same(source.split('\n').nth(n), edited.text.split('\n').nth(n));
             }
             for n in 0..after {
-                same(source.rsplit('\n').nth(n), edited.text.rsplit('\n').nth(n));
+                // Numbers below may move along.
+                let line = |s: &str| {
+                    let line = s.rsplit('\n').nth(n).unwrap_or_default();
+                    line.trim_start_matches(|c: char| c == ' ' || c.is_ascii_digit())
+                        .to_string()
+                };
+                assert_eq!(line(&source), line(&edited.text), "{context}");
             }
             source = edited.text;
+        }
+    }
+
+    #[test]
+    fn enter_continues_and_ends_lists() {
+        for (source, caret, expected) in [
+            ("- a **bc**", 7, "- a **b**\n- **c**"),
+            ("- a\n- ", 11, "- a\n"),
+            ("- a\n- ", 5, "- a\n- \n- "),
+            ("1. a\n2. b", 4, "1. a\n2. \n3. b"),
+            ("  - a\nb", 7, "  - a\n  - \nb"),
+            ("> a", 5, "> a\n"),
+            ("- [x] a", 5, "- [x] a\n- [ ] "),
+        ] {
+            let mut new = show(source, false).text;
+            let caret = caret.min(new.len());
+            new.insert(caret, '\n');
+            assert_eq!(edit(source, &new, caret + 1), expected, "{source:?}");
+        }
+        // A checklist item's own field does not hold its marker.
+        let e = type_into("- [ ] ab\nc", 6..8, "a\nb", 2, None).unwrap();
+        assert_eq!((e.text.as_str(), e.start), ("- [ ] a\n- [ ] b\nc", 14));
+        let e = type_into("a\n- [ ] \nc", 8..8, "\n", 1, None).unwrap();
+        assert_eq!((e.text.as_str(), e.start), ("a\n\nc", 2));
+        assert_eq!(edit("1. a\n2. b\n3. c", "1. a\n3. c", 5), "1. a\n2. c");
+    }
+
+    use Button::*;
+
+    /// Presses a button with the text between the two `|` selected, and marks the new selection the same way.
+    fn on(source: &str, button: Button) -> String {
+        let start = source.find('|').unwrap();
+        let end = source.rfind('|').unwrap() - 1;
+        let e = press(&source.replace('|', ""), Some(start..end), None, button).unwrap();
+        let mut text = e.text;
+        text.insert(e.end, '|');
+        text.insert(e.start, '|');
+        text
+    }
+
+    #[test]
+    fn line_buttons_toggle_and_count() {
+        for (source, button, expected) in [
+            ("|milk\n\neggs|", Bullets, "- |milk\n\n- eggs|"),
+            ("- |milk\n- eggs|", Bullets, "|milk\neggs|"),
+            ("|a\nb\nc|\nd", Numbers, "1. |a\n2. b\n3. c|\nd"),
+            ("1. a\n|b|\n2. c", Numbers, "1. a\n2. |b|\n3. c"),
+            ("# |a|", Checklist, "- [ ] |a|"),
+            ("- [x] a||", Checklist, "a||"),
+            ("## a||", Heading, "a||"),
+            ("a||", Quote, "> a||"),
+            ("||", Bullets, "- ||"),
+            ("  a||", Bullets, "  - a||"),
+            ("- # a||", Bullets, "\\# a||"),
+            ("a\r\nb||\r\nc", Bullets, "a\r\n- b||\r\nc"),
+            ("- a\n- |b|", MoveIn, "- a\n  - |b|"),
+            ("1. a\n2. b||\n3. c", MoveIn, "1. a\n  1. b||\n2. c"),
+            ("1. a\n  1. b||", MoveOut, "1. a\n2. b||"),
+            ("text||", Divider, "text\n\n---\n||"),
+            ("a||\nb", Divider, "a\n\n---\n||b"),
+            ("||", Divider, "---\n||"),
+            ("a\n||", Divider, "a\n\n---\n||"),
+        ] {
+            assert_eq!(on(source, button), expected, "{source:?}");
+        }
+        assert_eq!(press("a", None, None, Heading).unwrap().text, "a\n# ");
+        assert_eq!(press("a\n", None, None, Bullets).unwrap().text, "a\n- ");
+        for (source, button) in [
+            ("- a", MoveIn),
+            ("a", MoveIn),
+            ("- a", MoveOut),
+            ("```\na\n```", Bullets),
+            ("```\na\n```", Bold),
+            ("---", Bullets),
+        ] {
+            assert!(
+                press(source, Some(0..source.len()), None, button).is_err(),
+                "{source:?}"
+            );
+        }
+        assert!(press("📝", Some(1..4), None, Bold).is_err());
+    }
+
+    #[test]
+    fn style_buttons_change_the_selection() {
+        let link = |s: &str| Link(s.into());
+        for (source, button, expected) in [
+            ("|one\ntwo|", Bold, "|**one**\n**two|**"),
+            ("- |one|", Italic, "- |*one|*"),
+            ("**on|e** two|", Bold, "**on|e two|**"),
+            ("**|one|**", Bold, "|one|"),
+            ("**o|n|e**", Bold, "**o|**n|**e**"),
+            ("|*a* b|", Strike, "|~~*a* b|~~"),
+            ("|a b|", Code, "|`a b|`"),
+            (
+                "|docs|",
+                link("example.com"),
+                "|[docs|](https://example.com)",
+            ),
+            (
+                "a ||",
+                link("mailto:a@b.c"),
+                "a [mailto:a@b.c||](mailto:a@b.c)",
+            ),
+            (
+                "[a||b](https://x.y) c",
+                link("http://z"),
+                "[a||b](http://z) c",
+            ),
+            ("[a||b](https://x.y) c", Unlink, "a||b c"),
+        ] {
+            assert_eq!(on(source, button), expected, "{source:?}");
+        }
+        for url in ["javascript:x", "", " ", "file:///etc", "a b"] {
+            assert!(press("a", Some(0..1), None, link(url)).is_err(), "{url:?}");
+        }
+    }
+
+    #[test]
+    fn styles_without_a_selection_wait_for_typing() {
+        let first = press("ab", Some(1..1), None, Bold).unwrap();
+        assert_eq!((first.text.as_str(), first.start), ("ab", 1));
+        assert!(first.typing.as_ref().unwrap().bold);
+        let e = type_into("ab", 0..2, "axb", 2, first.typing.as_ref()).unwrap();
+        assert_eq!(e.text, "a**x**b");
+        let second = press("ab", Some(1..1), first.typing.as_ref(), Bold).unwrap();
+        assert!(!second.typing.unwrap().bold);
+        // Inside bold text the first press turns it off.
+        assert!(
+            !press("**ab**", Some(3..3), None, Bold)
+                .unwrap()
+                .typing
+                .unwrap()
+                .bold
+        );
+    }
+
+    #[test]
+    fn active_matches_the_caret() {
+        use crate::edit::BlockKind as Kind;
+        let at = |s: &str, at: usize| active(s, Some(at..at), None);
+        for (source, kind) in [
+            ("a", Kind::Paragraph),
+            ("## a", Kind::Heading(2)),
+            ("> a", Kind::Quote),
+            ("- a", Kind::BulletList),
+            ("1. a", Kind::NumberedList),
+            ("- [x] a", Kind::Checklist),
+            ("```\na", Kind::CodeBlock),
+        ] {
+            assert_eq!(at(source, source.len()).kind, kind, "{source:?}");
+        }
+        let nested = at("- a\n  - **b**", 11);
+        assert!(nested.styles.bold && !nested.can_move_in && nested.can_move_out);
+        assert!(at("- a\n- b", 5).can_move_in);
+        assert_eq!(
+            at("[a](https://x.y)", 2).styles.link.as_deref(),
+            Some("https://x.y")
+        );
+        assert!(active("**a** b", Some(0..3), None).styles.bold);
+        assert!(!active("**a** b", Some(0..7), None).styles.bold);
+        assert_eq!(active("- a", None, None).kind, Kind::Paragraph);
+    }
+
+    #[test]
+    fn overlapping_styles_survive() {
+        for (source, button, expected) in [
+            ("|**a** b|", Italic, "|***a** b|*"),
+            ("a **|b** c|", Italic, "a |***b** c|*"),
+            ("|[a](https://x.y) b|", Bold, "|**[a](https://x.y) b|**"),
+        ] {
+            assert_eq!(on(source, button), expected, "{source:?}");
         }
     }
 }
