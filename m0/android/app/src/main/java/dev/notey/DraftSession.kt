@@ -304,6 +304,15 @@ object DraftSession {
         status = "Saving…"
     }
 
+    /** Waits until everything typed is on the device. */
+    suspend fun saved(): Boolean {
+        flush()
+        return withTimeoutOrNull(10_000) {
+            while (saves.dirty || !ready) delay(50)
+            true
+        } ?: false
+    }
+
     fun flush() {
         if (saves.dirty) saves.flush()
     }

@@ -158,6 +158,10 @@ private fun Notey(dark:Boolean, changeTheme:(Boolean)->Unit) {
                         }
                     }
                 } else item {
+                    if(Updater.found!=null) {
+                        Action("Update",R.drawable.icon_update,fill=accent) { Updater.show() }
+                        Spacer(Modifier.height(16.dp))
+                    }
                     Text("Search your notes",style=label)
                     Spacer(Modifier.height(4.dp))
                     OutlinedTextField(session.query,session::search,Modifier.fillMaxWidth(),
@@ -223,6 +227,7 @@ private fun Notey(dark:Boolean, changeTheme:(Boolean)->Unit) {
     Box(Modifier.fillMaxSize().systemBarsPadding().imePadding(),Alignment.BottomCenter) {
         SnackbarHost(snackbar) { Snackbar(it,shape=frame,containerColor=strip,contentColor=ink,actionColor=accent) }
     }
+    UpdatePopup()
     val deleteId = confirmDeleteId
     if(trash && deleteId != null) AlertDialog(
         containerColor=paper,shape=frame,
@@ -523,6 +528,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val preferences = getSharedPreferences("appearance", MODE_PRIVATE)
+        Updater.start(this)
         DraftSession.open(filesDir.resolve("vault").absolutePath,cacheDir.absolutePath)
         setContent {
             // Follows the phone until the user picks a theme.
@@ -547,6 +553,11 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        Updater.returned()
     }
 
     override fun onPause() {
@@ -607,6 +618,41 @@ private fun LibraryActions() {
             TextButton({dialog=false; export.launch("Notey.zip")}) { Text("Save backup") }
         }
     },confirmButton={TextButton({dialog=false}) {Text("Close")}})
+}
+
+@Composable
+private fun UpdatePopup() {
+    val update = Updater.found ?: return
+    val typing = WindowInsets.ime.getBottom(androidx.compose.ui.platform.LocalDensity.current)>0
+    LaunchedEffect(Updater.asking,typing) { if(Updater.asking && !typing) Updater.show() }
+    if(!Updater.shown) return
+    val progress = Updater.progress
+    val busy = progress!=null || Updater.installing
+    val context = LocalContext.current
+    AlertDialog(containerColor=paper,shape=frame,
+        onDismissRequest={ if(!busy) Updater.notNow() },
+        // A stray tap outside should not count as an answer.
+        properties=androidx.compose.ui.window.DialogProperties(dismissOnClickOutside=false),
+        title={ Text("An update is ready") },
+        text={
+            Column(verticalArrangement=Arrangement.spacedBy(12.dp)) {
+                if(Updater.installing) Text("Follow Android's steps to finish.")
+                else if(progress!=null) {
+                    Text("Downloading… ${(progress*100).toInt()}%")
+                    LinearProgressIndicator({progress},Modifier.fillMaxWidth(),color=accent,trackColor=strip)
+                } else {
+                    if(Updater.problem.isNotEmpty()) Text(Updater.problem,color=red)
+                    Text("Notey ${update.version}. Your notes stay where they are.")
+                    if(!context.packageManager.canRequestPackageInstalls())
+                        Text("Android will ask you to allow Notey to install apps. This is needed only once.")
+                }
+            }
+        },
+        confirmButton={ if(!busy) TextButton(Updater::update) { Text(if(Updater.problem.isEmpty()) "Update now" else "Try again") } },
+        dismissButton={
+            if(progress!=null && !Updater.installing) TextButton(Updater::cancel) { Text("Cancel") }
+            else if(!busy) TextButton(Updater::notNow) { Text("Not now") }
+        })
 }
 
 @Composable
