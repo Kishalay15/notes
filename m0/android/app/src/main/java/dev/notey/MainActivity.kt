@@ -486,16 +486,17 @@ private fun FormatKeys(modifier:Modifier) {
         DropdownMenu(more,{ more=false; closed=SystemClock.uptimeMillis() },properties=PopupProperties(focusable=false),
             shape=frame,containerColor=strip,border=BorderStroke(2.dp,line)) {
             @Composable
-            fun item(name:String,on:Boolean=false,enabled:Boolean=true,action:()->Unit) = DropdownMenuItem(
+            fun item(name:String,icon:Int,on:Boolean=false,enabled:Boolean=true,action:()->Unit) = DropdownMenuItem(
                 { Text(name,style=label,color=LocalContentColor.current) },{ more=false; action() },enabled=enabled,
                 modifier=Modifier.semantics { if(on) stateDescription="On" },
+                leadingIcon={ Icon(painterResource(icon),null,Modifier.size(24.dp)) },
                 trailingIcon=if(on) {{ Icon(painterResource(R.drawable.icon_saved),null,Modifier.size(20.dp),green) }} else null)
-            item("Quote",active.line==FormatButton.Quote) { session.press(FormatButton.Quote) }
-            item("Crossed out",active.styles.strike) { session.press(FormatButton.Strike) }
-            item("Link",active.styles.link!=null) { linking=true }
-            item("Dividing line") { session.press(FormatButton.Divider) }
-            item("Move in",enabled=active.canMoveIn) { session.press(FormatButton.MoveIn) }
-            item("Move out",enabled=active.canMoveOut) { session.press(FormatButton.MoveOut) }
+            item("Quote",R.drawable.icon_quote,active.line==FormatButton.Quote) { session.press(FormatButton.Quote) }
+            item("Crossed out",R.drawable.icon_strike,active.styles.strike) { session.press(FormatButton.Strike) }
+            item("Link",R.drawable.icon_link,active.styles.link!=null) { linking=true }
+            item("Dividing line",R.drawable.icon_divider) { session.press(FormatButton.Divider) }
+            item("Move in",R.drawable.icon_move_in,enabled=active.canMoveIn) { session.press(FormatButton.MoveIn) }
+            item("Move out",R.drawable.icon_move_out,enabled=active.canMoveOut) { session.press(FormatButton.MoveOut) }
         }
     }
     if(linking) LinkDialog(active.styles.link) { linking=false }

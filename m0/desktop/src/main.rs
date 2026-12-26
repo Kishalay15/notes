@@ -349,12 +349,12 @@ slint::slint! {
                                 y: 50px; width: 220px; close-policy: close-on-click-outside;
                                 Rectangle { background: Theme.paper; border-radius: 4px; border-width: 2px; border-color: Theme.line; }
                                 VerticalLayout { padding: 8px; spacing: 4px;
-                                    Action { label: "Quote"; selected: root.active.line == "quote"; enabled: true; glyph: self.selected ? @image-url("../assets/icons/icon_saved.svg") : @image-url(""); clicked => { more.close(); root.tool("quote", ""); } }
-                                    Action { label: "Crossed out"; selected: root.active.look.strike; enabled: true; glyph: self.selected ? @image-url("../assets/icons/icon_saved.svg") : @image-url(""); clicked => { more.close(); root.tool("strike", ""); } }
-                                    Action { label: "Link"; selected: root.active.look.link != ""; glyph: self.selected ? @image-url("../assets/icons/icon_saved.svg") : @image-url(""); clicked => { more.close(); root.linking = true; } }
-                                    Action { label: "Dividing line"; selected: false; enabled: true; glyph: self.selected ? @image-url("../assets/icons/icon_saved.svg") : @image-url(""); clicked => { more.close(); root.tool("divider", ""); } }
-                                    Action { label: "Move in"; selected: false; enabled: root.active.move-in; glyph: self.selected ? @image-url("../assets/icons/icon_saved.svg") : @image-url(""); clicked => { more.close(); root.tool("in", ""); } }
-                                    Action { label: "Move out"; selected: false; enabled: root.active.move-out; glyph: self.selected ? @image-url("../assets/icons/icon_saved.svg") : @image-url(""); clicked => { more.close(); root.tool("out", ""); } }
+                                    Action { label: "Quote"; selected: root.active.line == "quote"; enabled: true; glyph: @image-url("../assets/icons/icon_quote.svg"); clicked => { more.close(); root.tool("quote", ""); } }
+                                    Action { label: "Crossed out"; selected: root.active.look.strike; enabled: true; glyph: @image-url("../assets/icons/icon_strike.svg"); clicked => { more.close(); root.tool("strike", ""); } }
+                                    Action { label: "Link"; selected: root.active.look.link != ""; glyph: @image-url("../assets/icons/icon_link.svg"); clicked => { more.close(); root.linking = true; } }
+                                    Action { label: "Dividing line"; selected: false; enabled: true; glyph: @image-url("../assets/icons/icon_divider.svg"); clicked => { more.close(); root.tool("divider", ""); } }
+                                    Action { label: "Move in"; selected: false; enabled: root.active.move-in; glyph: @image-url("../assets/icons/icon_move_in.svg"); clicked => { more.close(); root.tool("in", ""); } }
+                                    Action { label: "Move out"; selected: false; enabled: root.active.move-out; glyph: @image-url("../assets/icons/icon_move_out.svg"); clicked => { more.close(); root.tool("out", ""); } }
                                 }
                             }
                         }
