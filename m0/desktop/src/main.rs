@@ -1,5 +1,7 @@
 mod storage;
+use notey_core::shown::{Button, Edited, Shown, Styles, active, press, show, type_into};
 use slint::{ComponentHandle, Model, ModelRc, VecModel};
+use std::ops::Range;
 
 slint::slint! {
     #[edition = "1.19"]
@@ -89,11 +91,15 @@ slint::slint! {
         in property <bool> enabled: true;
         in property <bool> icon-only;
         in property <bool> selected;
+        // The icon sits above a small label.
+        in property <bool> stacked;
         in property <bool> primary;
         in property <bool> danger;
         callback clicked();
         accessible-role: button;
         accessible-label: label;
+        accessible-checkable: root.stacked;
+        accessible-checked: root.selected;
         accessible-action-default => { if root.enabled { root.clicked(); } }
         forward-focus: keys;
         keys := FocusScope {
@@ -109,13 +115,20 @@ slint::slint! {
         border-color: !enabled ? Theme.line : primary && keys.has-focus ? Theme.ink : keys.has-focus || selected || primary ? Theme.primary : Theme.outline;
         background: !enabled ? Theme.button : primary ? (hit.has-hover ? Theme.hover : Theme.primary) : danger ? (hit.has-hover ? Theme.error-container : Theme.paper) : selected || hit.has-hover ? Theme.selected : Theme.button;
         property <color> ink: !enabled ? Theme.support : primary ? Theme.on-primary : danger ? Theme.error : selected ? Theme.on-selected : Theme.ink;
+        if root.stacked: VerticalLayout {
+            alignment: center; spacing: 2px;
+            Image { source: root.glyph; height: 20px; colorize: root.ink; image-fit: contain; }
+            Text { text: root.label; color: root.ink; font-family: root.font-family; font-size: 12px; horizontal-alignment: center; }
+        }
         HorizontalLayout {
+            visible: !root.stacked;
             padding-left: 16px; padding-right: 16px; spacing: 8px;
             Image { source: root.glyph; width: 20px; colorize: root.ink; image-fit: contain; }
             if !root.icon-only: Label { text: root.label; color: root.ink; font-family: root.font-family; }
         }
         hit := TouchArea { enabled: root.enabled; clicked => { root.clicked(); } }
     }
+    component Tool inherits Action { stacked: true; width: 68px; }
     // Scrolls an item into view when the keyboard reaches it.
     component Page inherits ScrollView {
         vertical-stretch: 1;
@@ -127,7 +140,11 @@ slint::slint! {
         }
     }
     export struct NoteItem { id: string, heading: string, excerpt: string, date: string }
-    export struct Line { content: string, task: bool, done: bool, heading: bool }
+    // `content` is `source` without its Markdown symbols.
+    export struct Line { content: string, source: string, words: int, task: bool, done: bool, heading: bool }
+    export struct Look { set: bool, bold: bool, italic: bool, strike: bool, code: bool, link: string }
+    // What the buttons show for the caret.
+    export struct Active { line: string, look: Look, move-in: bool, move-out: bool }
     // Kept apart from the rows: these shift on every key, and a changed row is laid out again.
     export struct Span { start: int, end: int, marker: int }
     export component StartupError inherits Window {
@@ -208,6 +225,15 @@ slint::slint! {
         in-out property <int> caret-anchor;
         in-out property <int> caret;
         callback move-caret(int);
+        // The last caret or selection in the note, in bytes of the body. -1 before there is one.
+        in-out property <int> sel-from: -1;
+        in-out property <int> sel-to;
+        // How the next typed text looks, once a button has set it.
+        in-out property <Look> typing;
+        in property <Active> active;
+        callback moved(int, int, int);
+        callback tool(string, string) -> bool;
+        in-out property <bool> linking;
         pure callback shown(string, bool) -> styled-text;
         // While held, clicks pass through the fields to the links below them.
         property <bool> ctrl;
@@ -234,7 +260,7 @@ slint::slint! {
             return reject;
         }
         forward-focus: keys;
-        changed note-id => { root.finding = 0; root.found-row = -1; keys.focus(); }
+        changed note-id => { root.linking = false; root.finding = 0; root.found-row = -1; keys.focus(); }
         changed listing => {
             if !root.listing { root.seek = 0; }
             if root.seek == 0 && root.card < 0 { keys.focus(); }
@@ -246,7 +272,6 @@ slint::slint! {
         callback toggle(int);
         changed body => { root.refresh(); root.queue-save(); }
         callback edit(int,string,int);
-        callback add(bool);
         in property <string> modified;
         // The day this note belongs to: stored form, shown form and the calendar's form.
         in property <string> day;
@@ -312,10 +337,29 @@ slint::slint! {
                 if !root.listing: Rectangle {
                     background: Theme.strip; border-radius: 4px; border-width: 2px; border-color: Theme.line; height: 64px;
                     HorizontalLayout { padding: 10px; spacing: 8px;
-                        Action { label: "Add Checklist Item"; glyph: @image-url("../assets/icons/icon_checklist.svg"); enabled: !root.busy; clicked => { root.add(false); } }
-                        Action { label: "Add Heading"; glyph: @image-url("../assets/icons/icon_heading.svg"); enabled: !root.busy; clicked => { root.add(true); } }
+                        Tool { label: "Heading"; glyph: @image-url("../assets/icons/icon_heading.svg"); selected: root.active.line == "heading"; enabled: !root.busy; clicked => { root.tool("heading", ""); } }
+                        Tool { label: "Bullets"; glyph: @image-url("../assets/icons/icon_bullets.svg"); selected: root.active.line == "bullets"; enabled: !root.busy; clicked => { root.tool("bullets", ""); } }
+                        Tool { label: "Numbers"; glyph: @image-url("../assets/icons/icon_numbers.svg"); selected: root.active.line == "numbers"; enabled: !root.busy; clicked => { root.tool("numbers", ""); } }
+                        Tool { label: "Checklist"; glyph: @image-url("../assets/icons/icon_checklist.svg"); selected: root.active.line == "checklist"; enabled: !root.busy; clicked => { root.tool("checklist", ""); } }
+                        Tool { label: "Bold"; glyph: @image-url("../assets/icons/icon_bold.svg"); selected: root.active.look.bold; enabled: !root.busy; clicked => { root.tool("bold", ""); } }
+                        Tool { label: "Italic"; glyph: @image-url("../assets/icons/icon_italic.svg"); selected: root.active.look.italic; enabled: !root.busy; clicked => { root.tool("italic", ""); } }
+                        Rectangle { width: 68px;
+                            Tool { label: "More"; glyph: @image-url("../assets/icons/icon_more.svg"); enabled: !root.busy; clicked => { more.show(); } }
+                            more := PopupWindow {
+                                y: 50px; width: 220px; close-policy: close-on-click-outside;
+                                Rectangle { background: Theme.paper; border-radius: 4px; border-width: 2px; border-color: Theme.line; }
+                                VerticalLayout { padding: 8px; spacing: 4px;
+                                    Action { label: "Quote"; selected: root.active.line == "quote"; enabled: true; glyph: self.selected ? @image-url("../assets/icons/icon_saved.svg") : @image-url(""); clicked => { more.close(); root.tool("quote", ""); } }
+                                    Action { label: "Crossed out"; selected: root.active.look.strike; enabled: true; glyph: self.selected ? @image-url("../assets/icons/icon_saved.svg") : @image-url(""); clicked => { more.close(); root.tool("strike", ""); } }
+                                    Action { label: "Link"; selected: root.active.look.link != ""; glyph: self.selected ? @image-url("../assets/icons/icon_saved.svg") : @image-url(""); clicked => { more.close(); root.linking = true; } }
+                                    Action { label: "Dividing line"; selected: false; enabled: true; glyph: self.selected ? @image-url("../assets/icons/icon_saved.svg") : @image-url(""); clicked => { more.close(); root.tool("divider", ""); } }
+                                    Action { label: "Move in"; selected: false; enabled: root.active.move-in; glyph: self.selected ? @image-url("../assets/icons/icon_saved.svg") : @image-url(""); clicked => { more.close(); root.tool("in", ""); } }
+                                    Action { label: "Move out"; selected: false; enabled: root.active.move-out; glyph: self.selected ? @image-url("../assets/icons/icon_saved.svg") : @image-url(""); clicked => { more.close(); root.tool("out", ""); } }
+                                }
+                            }
+                        }
                         Rectangle { horizontal-stretch: 1; }
-                        Action { label: "Move to Trash"; glyph: @image-url("../assets/icons/icon_trash.svg"); danger: true; enabled: !root.busy;
+                        Action { label: "Move to Trash"; glyph: @image-url("../assets/icons/icon_trash.svg"); danger: true; enabled: !root.busy; icon-only: root.width < 800px;
                             clicked => { root.navigate("move:" + root.note-id); } }
                     }
                 }
@@ -454,6 +498,19 @@ slint::slint! {
                     Action { label: "Next"; glyph: @image-url("../assets/icons/icon_search.svg"); clicked => { root.find(1); } }
                     Action { label: "Close"; glyph: @image-url("../assets/icons/icon_back.svg"); clicked => { root.end-find(); } }
                 }
+                if !root.listing && root.linking: HorizontalLayout { spacing: 8px;
+                    address := EntryField { hint: "Web address, like example.com";
+                        init => { self.text = root.active.look.link; self.focus(); }
+                        key(e) => {
+                            if e.text == Key.Return { if root.tool("link", self.text) { root.linking = false; } return accept; }
+                            if e.text == Key.Escape { root.linking = false; root.move-caret(max(0, root.sel-to)); return accept; }
+                            return reject;
+                        }
+                    }
+                    Action { label: "Save link"; glyph: @image-url("../assets/icons/icon_saved.svg"); primary: true; clicked => { if root.tool("link", address.text) { root.linking = false; } } }
+                    if root.active.look.link != "": Action { label: "Remove link"; glyph: @image-url("../assets/icons/icon_trash.svg"); clicked => { root.tool("unlink", ""); root.linking = false; } }
+                    Action { label: "Cancel"; glyph: @image-url("../assets/icons/icon_back.svg"); clicked => { root.linking = false; root.move-caret(max(0, root.sel-to)); } }
+                }
                 if !root.listing: page := Page {
                     content-width: self.visible-width;
                     Rectangle {
@@ -485,7 +542,7 @@ slint::slint! {
                                     horizontal-stretch: 1; min-height: max(root.rows.length == 1 && !row.task && !row.heading ? 360px : 32px,field.open ? field.preferred-height : view.preferred-height);
                                     view := StyledText {
                                         visible: !field.open;
-                                        text: field.open ? @markdown("") : root.shown(row.content, row.done);
+                                        text: field.open ? @markdown("") : root.shown(row.source, row.done);
                                         default-font-size: field.font-size; default-font-family: field.font-family;
                                         default-color: field.ink; link-color: Theme.success;
                                         width: parent.width; y: 0px;
@@ -513,7 +570,7 @@ slint::slint! {
                                         key-pressed(e) => {
                                             if root.app-key(e) == accept { return accept; }
                                             if root.busy || e.modifiers.alt { return reject; }
-                                            if (e.modifiers.control || e.text == Key.Return || e.text == Key.Tab || e.text == Key.Backtab
+                                            if (e.modifiers.control || e.text == Key.Tab || e.text == Key.Backtab
                                                 || (e.text == Key.Backspace && self.cursor-position-byte-offset == 0 && self.anchor-position-byte-offset == 0))
                                                 && root.format(i, self.anchor-position-byte-offset, self.cursor-position-byte-offset, e.text, e.modifiers.shift) { return accept; }
                                             if e.modifiers.control || e.modifiers.shift { return reject; }
@@ -541,7 +598,10 @@ slint::slint! {
                                             }
                                         }
                                         edited => { root.edit(i,self.text,self.cursor-position-byte-offset); }
-                                        changed has-focus => { if !self.has-focus { root.flush-soon(); } }
+                                        function report() { if self.has-focus { root.moved(i, self.anchor-position-byte-offset, self.cursor-position-byte-offset); } }
+                                        changed cursor-position-byte-offset => { self.report(); }
+                                        changed anchor-position-byte-offset => { self.report(); }
+                                        changed has-focus => { self.report(); if !self.has-focus { root.flush-soon(); } }
                                     }
                                 }
                             }
@@ -571,14 +631,27 @@ fn update(editor: &Editor) {
     let body = editor.get_body();
     // Slint lays out a whole field on every key, so long ones make typing lag.
     let blocks = notey_core::blocks(&body, 4000);
-    let mut count = 0;
-    let lines: Vec<_> = blocks
-        .iter()
-        .map(|b| {
+    let rows = editor.get_rows();
+    let lines: Vec<_> = (blocks.iter().enumerate())
+        .map(|(i, b)| {
             let text = &body[b.start as usize..b.end as usize];
-            count += text.split_whitespace().count();
+            let old = rows.row_data(i).filter(|old| old.source == text);
+            // The same text reads differently after a hidden marker.
+            let same = |old: &Line| (old.task || old.heading) == (b.marker >= 0 || b.heading);
+            let (content, words) = old.filter(same).map_or_else(
+                || {
+                    let shown = show(text, inner(&body, b.start));
+                    let words = |text: &str| text.split_whitespace().count();
+                    let signs = shown.signs.iter().map(|s| words(&shown.text[s.clone()]));
+                    let count = words(&shown.text) - signs.sum::<usize>();
+                    (shown.text.into(), count as i32)
+                },
+                |old| (old.content, old.words),
+            );
             Line {
-                content: text.into(),
+                content,
+                source: text.into(),
+                words,
                 task: b.marker >= 0,
                 done: b.done,
                 heading: b.heading,
@@ -591,8 +664,7 @@ fn update(editor: &Editor) {
         marker: b.marker,
     });
     editor.set_spans(ModelRc::new(VecModel::from_iter(spans)));
-    editor.set_count(count as i32);
-    let rows = editor.get_rows();
+    editor.set_count(lines.iter().map(|l| l.words).sum());
     if rows.row_count() == lines.len() {
         for (i, line) in lines.into_iter().enumerate() {
             if rows.row_data(i).as_ref() != Some(&line) {
@@ -602,7 +674,132 @@ fn update(editor: &Editor) {
     } else {
         editor.set_rows(ModelRc::new(VecModel::from(lines)));
     }
+    let caret = editor.get_sel_from()..editor.get_sel_to();
+    if caret.start >= 0 && body.get(caret.start as usize..caret.end as usize).is_none() {
+        editor.set_sel_from(-1);
+    }
     editor.set_rendered_source(body);
+    // With a caret, whatever placed it does this.
+    if editor.get_sel_from() < 0 {
+        show_active(editor);
+    }
+}
+
+/// Whether a row starts after its own hidden marker.
+fn inner(body: &str, start: i32) -> bool {
+    start > 0 && !body[..start as usize].ends_with('\n')
+}
+
+/// A row's place in the body and its text without symbols.
+fn row_text(ui: &Editor, row: usize) -> Option<(Span, Shown)> {
+    let body = ui.get_body();
+    let span = ui.get_spans().row_data(row)?;
+    // Row offsets only fit the text they were built from.
+    if body != ui.get_rendered_source() {
+        return None;
+    }
+    let text = &body[span.start as usize..span.end as usize];
+    let shown = show(text, inner(&body, span.start));
+    Some((span, shown))
+}
+
+fn selection(ui: &Editor) -> Option<Range<usize>> {
+    let from = usize::try_from(ui.get_sel_from()).ok()?;
+    Some(from..ui.get_sel_to() as usize)
+}
+
+fn typing(ui: &Editor) -> Option<Styles> {
+    let look = ui.get_typing();
+    look.set.then(|| Styles {
+        bold: look.bold,
+        italic: look.italic,
+        strike: look.strike,
+        code: look.code,
+        link: (!look.link.is_empty()).then(|| look.link.into()),
+    })
+}
+
+/// Remembers the selection and how text typed there looks, and lights up the buttons.
+fn select(ui: &Editor, from: i32, to: i32, typing: Option<Styles>) {
+    ui.set_sel_from(from);
+    ui.set_sel_to(to);
+    ui.set_typing(typing.map(look).unwrap_or_default());
+    show_active(ui);
+}
+
+fn look(styles: Styles) -> Look {
+    Look {
+        set: true,
+        bold: styles.bold,
+        italic: styles.italic,
+        strike: styles.strike,
+        code: styles.code,
+        link: styles.link.unwrap_or_default().into(),
+    }
+}
+
+fn show_active(ui: &Editor) {
+    use notey_core::edit::BlockKind::*;
+    let active = active(&ui.get_body(), selection(ui), typing(ui).as_ref());
+    let line = match active.kind {
+        Heading(_) => "heading",
+        BulletList => "bullets",
+        NumberedList => "numbers",
+        Checklist => "checklist",
+        Quote => "quote",
+        Paragraph | CodeBlock => "",
+    };
+    ui.set_active(Active {
+        line: line.into(),
+        look: look(active.styles),
+        move_in: active.can_move_in,
+        move_out: active.can_move_out,
+    });
+}
+
+/// Presses a formatting button. Returns false when it does not apply here.
+fn tool(ui: &Editor, name: &str, url: &str) -> bool {
+    let button = match name {
+        "heading" => Button::Heading,
+        "bullets" => Button::Bullets,
+        "numbers" => Button::Numbers,
+        "checklist" => Button::Checklist,
+        "quote" => Button::Quote,
+        "bold" => Button::Bold,
+        "italic" => Button::Italic,
+        "strike" => Button::Strike,
+        "code" => Button::Code,
+        "link" => Button::Link(url.into()),
+        "unlink" => Button::Unlink,
+        "divider" => Button::Divider,
+        "in" => Button::MoveIn,
+        _ => Button::MoveOut,
+    };
+    match press(&ui.get_body(), selection(ui), typing(ui).as_ref(), button) {
+        Ok(edited) => {
+            show_edit(ui, edited);
+            true
+        }
+        Err(_) if name == "link" => {
+            ui.set_edit_warning("Use a web address like example.com".into());
+            false
+        }
+        Err(e) => {
+            ui.set_edit_warning(e.into());
+            false
+        }
+    }
+}
+
+/// Shows an edit in new fields, with the caret where it belongs.
+fn show_edit(ui: &Editor, edited: Edited) {
+    let (from, to) = (edited.start as i32, edited.end as i32);
+    let taken = edited.text.chars().count() <= 2_000_000;
+    apply_edit(ui, edited.text);
+    if taken {
+        place_caret(ui, from, to);
+        select(ui, from, to, edited.typing);
+    }
 }
 
 fn apply_edit(ui: &Editor, source: String) {
@@ -626,12 +823,14 @@ fn apply_edit(ui: &Editor, source: String) {
 
 /// Rebuilds the rows so the one holding this byte range of the body takes the caret.
 fn place_caret(ui: &Editor, from: i32, to: i32) {
-    let spans: Vec<_> = ui.get_spans().iter().collect();
     // A caret inside a hidden marker lands at the start of its text.
-    if let Some(i) = spans.iter().position(|s| to <= s.end) {
-        ui.set_caret_anchor((from - spans[i].start).max(0));
-        ui.set_caret((to - spans[i].start).max(0));
+    let row = ui.get_spans().iter().position(|s| to <= s.end);
+    if let Some((i, (span, shown))) = row.and_then(|i| Some((i, row_text(ui, i)?))) {
+        let visible = |at: i32| shown.visible((at - span.start).max(0) as usize) as i32;
+        ui.set_caret_anchor(visible(from));
+        ui.set_caret(visible(to));
         ui.set_caret_row(i as i32);
+        select(ui, from.max(span.start), to.max(span.start), None);
     }
     // New rows create new fields, which take the caret as they appear.
     ui.set_rows(ModelRc::new(VecModel::from_iter(ui.get_rows().iter())));
@@ -639,116 +838,121 @@ fn place_caret(ui: &Editor, from: i32, to: i32) {
 
 /// Applies a SPEC-EDITOR shortcut or list key to a selection in one row. Returns false for any other key.
 fn format(ui: &Editor, index: i32, from: i32, to: i32, key: &str, shift: bool) -> bool {
-    use notey_core::edit::{BlockKind::*, EditCommand, Style, apply};
+    use notey_core::edit::{BlockKind::*, set_block};
     let source = ui.get_body();
     let index = index as usize;
-    let (Some(row), Some(span)) = (
-        ui.get_rows().row_data(index),
-        ui.get_spans().row_data(index),
-    ) else {
+    let (Some(row), Some((span, _))) = (ui.get_rows().row_data(index), row_text(ui, index)) else {
         return false;
     };
-    // Row offsets only fit the text they were built from.
-    if source != ui.get_rendered_source() {
-        return false;
-    }
-    let chars = |byte: i32| source[..byte as usize].chars().count();
-    let (from, to) = (span.start + from, span.start + to);
-    let (start, end) = (chars(from), chars(to));
-    let inline = |style| EditCommand::ToggleInline { start, end, style };
-    let line = source[..to as usize].matches('\n').count();
-    let block = |kind| EditCommand::SetBlockType { line, kind };
+    moved(ui, index as i32, from, to);
+    let block = |kind| {
+        let line = source[..ui.get_sel_to() as usize].matches('\n').count();
+        match set_block(&source, line, kind) {
+            Ok((text, caret)) => {
+                apply_edit(ui, text);
+                place_caret(ui, caret as i32, caret as i32);
+            }
+            Err(e) => ui.set_edit_warning(e.into()),
+        }
+    };
     let key_is = |k: slint::platform::Key| slint::SharedString::from(k) == key;
-    let structure = if key == "\n" {
-        Some(EditCommand::NewLine { start, end })
-    } else if key_is(slint::platform::Key::Backspace) && span.start > 0 && !shift {
-        Some(if row.heading || row.task {
-            block(Paragraph)
-        } else {
-            let text = String::new();
-            let windows = source[..from as usize].ends_with("\r\n");
-            let start = start - 1 - usize::from(windows);
-            EditCommand::ReplaceRange { start, end, text }
-        })
-    } else if key_is(slint::platform::Key::Tab) || key_is(slint::platform::Key::Backtab) {
-        let indent = |line: usize| {
-            let text = source.split('\n').nth(line)?;
-            notey_core::edit::list_marker(text).map(|(indent, _)| indent)
-        };
-        let Some(depth) = indent(line) else {
+    if key_is(slint::platform::Key::Backspace) {
+        if span.start == 0 || shift || from != to || to != 0 {
             return false;
-        };
-        let (start_line, end_line) = (line, line);
-        if key_is(slint::platform::Key::Backtab) {
-            Some(EditCommand::Outdent {
-                start_line,
-                end_line,
-            })
-        } else if line > 0 && indent(line - 1).is_some_and(|above| above >= depth) {
-            Some(EditCommand::Indent {
-                start_line,
-                end_line,
-            })
-        } else {
-            // Deeper than its parent it would turn into a code block.
+        }
+        if row.heading || row.task {
+            block(Paragraph);
+            let start = source[..span.start as usize]
+                .rfind('\n')
+                .map_or(0, |n| n as i32 + 1);
+            place_caret(ui, start, start);
             return true;
         }
-    } else {
-        None
-    };
-    if let Some(command) = structure {
-        let Ok(result) = apply(&source, command) else {
+        // Joins the row above.
+        let Some((above, shown)) = index.checked_sub(1).and_then(|i| row_text(ui, i)) else {
             return false;
         };
-        // These keys only change text before the caret, so it keeps its distance from the end.
-        let caret = (result.text.len() + to as usize).saturating_sub(source.len());
-        let first = source[..to as usize].rfind('\n').map_or(0, |i| i + 1);
-        let outdent = key_is(slint::platform::Key::Backtab);
-        let caret = if outdent { caret.max(first) } else { caret };
-        apply_edit(ui, result.text);
-        place_caret(ui, caret as i32, caret as i32);
+        let block = above.start as usize..span.end as usize;
+        let mut text = show(&source[block.clone()], inner(&source, above.start)).text;
+        let caret = shown.text.len();
+        let gap = if text[caret..].starts_with('\r') {
+            2
+        } else {
+            1
+        };
+        text.replace_range(caret..caret + gap, "");
+        return match type_into(&source, block, &text, caret, None) {
+            Ok(edited) => {
+                show_edit(ui, edited);
+                true
+            }
+            Err(_) => false,
+        };
+    }
+    if key_is(slint::platform::Key::Tab) || key_is(slint::platform::Key::Backtab) {
+        let active = ui.get_active();
+        if !["bullets", "numbers", "checklist"].contains(&active.line.as_str()) {
+            return false;
+        }
+        let out = key_is(slint::platform::Key::Backtab);
+        if if out { active.move_out } else { active.move_in } {
+            tool(ui, if out { "out" } else { "in" }, "");
+        }
         return true;
     }
-    let link = key == "l" && !shift;
     // shortcut: shifted keys match a US layout, use physical keys if other layouts are reported.
-    let command = match (key, shift) {
-        ("b", false) => inline(Style::Bold),
-        ("i", false) => inline(Style::Italic),
-        ("X" | "x", true) => inline(Style::Strike),
-        ("e", false) => inline(Style::Code),
-        ("E" | "e", true) => block(CodeBlock),
-        (">" | ".", true) => block(Quote),
-        ("1", false) => block(Heading(1)),
-        ("2", false) => block(Heading(2)),
-        ("3", false) => block(Heading(3)),
-        ("0", false) => block(Paragraph),
-        ("&" | "7", true) => block(NumberedList),
-        ("*" | "8", true) => block(BulletList),
-        // Reapplying would clear a ticked box.
-        ("(" | "9", true) if row.task => return true,
-        ("(" | "9", true) => block(Checklist),
-        ("l", false) => EditCommand::InsertLink {
-            start,
-            end,
-            url: "https://".into(),
-        },
+    let name = match (key, shift) {
+        ("b", false) => "bold",
+        ("i", false) => "italic",
+        ("X" | "x", true) => "strike",
+        ("e", false) => "code",
+        (">" | ".", true) => "quote",
+        ("&" | "7", true) => "numbers",
+        ("*" | "8", true) => "bullets",
+        ("(" | "9", true) => "checklist",
+        ("l", false) => {
+            ui.set_linking(true);
+            return true;
+        }
+        ("E" | "e", true) => {
+            block(CodeBlock);
+            return true;
+        }
+        ("1", false) => {
+            block(Heading(1));
+            return true;
+        }
+        ("2", false) => {
+            block(Heading(2));
+            return true;
+        }
+        ("3", false) => {
+            block(Heading(3));
+            return true;
+        }
+        ("0", false) => {
+            block(Paragraph);
+            return true;
+        }
         _ => return false,
     };
-    match apply(&source, command) {
-        Ok(result) => {
-            let byte = |chars: usize| {
-                let text = &result.text;
-                text.char_indices().nth(chars).map_or(text.len(), |c| c.0) as i32
-            };
-            // Leave the caret inside the link's address.
-            let back = usize::from(link);
-            let (from, to) = (byte(result.sel_start - back), byte(result.sel_end - back));
-            apply_edit(ui, result.text);
-            place_caret(ui, from, to);
-        }
-        Err(e) => ui.set_edit_warning(e.into()),
-    }
+    tool(ui, name, "");
     true
+}
+
+/// A field reports its caret. Fields repeat the one they were given, which must not end a pressed style.
+fn moved(ui: &Editor, row: i32, anchor: i32, caret: i32) {
+    let Some((span, shown)) = row_text(ui, row as usize) else {
+        return;
+    };
+    let (from, to) = (anchor.min(caret) as usize, anchor.max(caret) as usize);
+    let known = |at: i32, shows: usize| {
+        (span.start..=span.end).contains(&at) && shown.visible((at - span.start) as usize) == shows
+    };
+    if !known(ui.get_sel_from(), from) || !known(ui.get_sel_to(), to) {
+        let source = |at| span.start + shown.source(at) as i32;
+        select(ui, source(from), source(to), None);
+    }
 }
 
 /// Row and byte range of every match, ignoring case.
@@ -811,32 +1015,40 @@ fn editor() -> Result<Editor, slint::PlatformError> {
             && ui.get_body() == ui.get_rendered_source()
             && let Some(span) = ui.get_spans().row_data(index as usize)
         {
-            let mut source = ui.get_body().to_string();
-            source.replace_range(span.start as usize..span.end as usize, &text);
-            let caret = span.start + caret;
+            let block = span.start as usize..span.end as usize;
+            let caret = caret as usize;
+            let look = typing(&ui);
+            let Ok(edited) = type_into(&ui.get_body(), block, &text, caret, look.as_ref()) else {
+                // The field goes back to what the note says.
+                place_caret(&ui, span.start, span.start);
+                return;
+            };
             let count = ui.get_rows().row_count();
+            let at = edited.start as i32;
+            let (source, look) = (edited.text, edited.typing);
             apply_edit(&ui, source);
-            let rows = ui.get_rows();
-            // Another block now holds the caret, or every field was rebuilt.
-            let index = index as usize;
-            let moved = rows.row_data(index).is_none_or(|r| r.content != text)
-                || ui.get_spans().row_data(index).unwrap().start != span.start;
-            if moved || rows.row_count() != count {
-                place_caret(&ui, caret, caret);
+            let row = row_text(&ui, index as usize);
+            // Another block now holds the caret, the text shows differently, or every field was rebuilt.
+            let kept = row.is_some_and(|(new, shown)| {
+                new.start == span.start
+                    && at <= new.end
+                    && shown.text == text.as_str()
+                    && shown.visible((at - new.start) as usize) == caret
+            });
+            if !kept || ui.get_rows().row_count() != count {
+                place_caret(&ui, at, at);
             }
+            select(&ui, at, at, look);
         }
     });
     let weak = ui.as_weak();
-    ui.on_add(move |heading| {
+    ui.on_moved(move |row, anchor, caret| {
         if let Some(ui) = weak.upgrade() {
-            let mut source = ui.get_body().to_string();
-            if !source.is_empty() && !source.ends_with('\n') {
-                source.push('\n');
-            }
-            source.push_str(if heading { "# " } else { "- [ ] " });
-            apply_edit(&ui, source);
+            moved(&ui, row, anchor, caret);
         }
     });
+    let weak = ui.as_weak();
+    ui.on_tool(move |name, url| weak.upgrade().is_some_and(|ui| tool(&ui, &name, &url)));
     ui.on_shown(|text, done| {
         notey_core::display_markdown(&text, done)
             .and_then(|m| slint::StyledText::from_markdown(&m).ok())
@@ -869,13 +1081,12 @@ fn editor() -> Result<Editor, slint::PlatformError> {
         let row = ui.get_found_row();
         ui.set_found_row(-1);
         // Leaves the match selected and ready to edit.
-        let span = ui
-            .get_spans()
-            .row_data(row.max(0) as usize)
-            .filter(|_| row >= 0);
-        let (from, to) = (ui.get_caret_anchor(), ui.get_caret());
-        match span {
-            Some(span) => place_caret(&ui, span.start + from, span.start + to),
+        let (from, to) = (ui.get_caret_anchor() as usize, ui.get_caret() as usize);
+        match usize::try_from(row).ok().and_then(|row| row_text(&ui, row)) {
+            Some((span, shown)) => {
+                let source = |at| span.start + shown.source(at) as i32;
+                place_caret(&ui, source(from), source(to));
+            }
             None => place_caret(&ui, 0, 0),
         }
     });
@@ -1046,12 +1257,13 @@ fn editor_smoke() {
     i_slint_backend_testing::init_no_event_loop();
     let ui = editor().unwrap();
     ui.window().set_size(slint::LogicalSize::new(899., 700.));
-    ui.invoke_add(true);
+    ui.invoke_tool("heading".into(), "".into());
     assert!(ui.get_rows().row_data(0).unwrap().heading);
     ui.window().set_size(slint::LogicalSize::new(900., 700.));
     ui.invoke_edit(0, "Title".into(), 5);
     assert_eq!(ui.get_body().as_str(), "# Title");
-    ui.invoke_add(false);
+    ui.set_sel_from(-1);
+    ui.invoke_tool("checklist".into(), "".into());
     assert_eq!(ui.get_spans().row_data(1).unwrap().marker, 10);
     ui.invoke_edit(1, "Buy tea".into(), 7);
     assert_eq!(ui.get_body().as_str(), "# Title\n- [ ] Buy tea");
@@ -1307,6 +1519,76 @@ fn theme_survives_reopening_and_leaves_source_intact() {
 }
 
 #[test]
+fn buttons_and_hidden_symbols() {
+    i_slint_backend_testing::init_no_event_loop();
+    let ui = editor().unwrap();
+    let set = |text: &str| {
+        ui.set_body(text.into());
+        update(&ui);
+    };
+    let tool = |name: &str| ui.invoke_tool(name.into(), "".into());
+    let body = || ui.get_body().to_string();
+    let row = |i| ui.get_rows().row_data(i).unwrap();
+    set("- a **b**");
+    assert_eq!(row(0).content, "• a b");
+    assert_eq!(ui.get_count(), 2);
+    ui.invoke_edit(0, "• a bc".into(), 8);
+    assert_eq!(body(), "- a **bc**");
+    assert!(ui.get_active().look.bold && ui.get_active().line == "bullets");
+    assert_eq!(find_all(&[row(0)], "a bc"), [(0, 4, 8)]);
+
+    assert!(tool("heading"));
+    assert_eq!(body(), "# a **bc**");
+    assert!(row(0).heading && row(0).content == "a bc");
+    // The caret stayed after the bold word, so pressing Bold ends it.
+    assert_eq!((ui.get_caret_row(), ui.get_caret()), (0, 4));
+    assert!(tool("bold"));
+    // The new field reports the caret it was given. That is not a move.
+    ui.invoke_moved(0, 4, 4);
+    ui.invoke_edit(0, "a bcd".into(), 5);
+    assert_eq!(body(), "# a **bc**d");
+    ui.invoke_moved(0, 0, 1);
+    assert!(tool("italic"));
+    assert_eq!(body(), "# *a* **bc**d");
+    assert_eq!((ui.get_caret_anchor(), ui.get_caret()), (0, 1));
+
+    // Offsets sit after emoji and earlier rows.
+    set("📝 x\n- [ ] **é** a");
+    ui.invoke_moved(1, 3, 4);
+    assert!(tool("bold"));
+    assert_eq!(body(), "📝 x\n- [ ] **é a**");
+    assert!(!ui.invoke_tool("link".into(), "not an address".into()));
+    assert!(ui.get_edit_warning().contains("example.com"));
+    assert!(ui.invoke_tool("link".into(), "a.b".into()));
+    assert!(body().contains("](https://a.b)"), "{}", body());
+    assert_eq!(ui.get_active().look.link, "https://a.b");
+    assert!(ui.invoke_tool("unlink".into(), "".into()));
+    assert_eq!(body(), "📝 x\n- [ ] **é a**");
+
+    // Looking around changes nothing, whatever the note holds.
+    let odd =
+        "__a__ *b*\r\n* c\n+ d\n3) e\n```\n**f**\n```\n![g](h.png) <b>\n***\n- [X] i\n### j ##\n";
+    set(odd);
+    for i in 0..ui.get_rows().row_count() as i32 {
+        ui.invoke_moved(i, 0, 1);
+        ui.invoke_move_caret(ui.get_sel_to());
+    }
+    assert_eq!(body(), odd);
+
+    // Without a caret, buttons work at the end.
+    set("a");
+    ui.set_sel_from(-1);
+    assert!(tool("numbers"));
+    assert_eq!(body(), "a\n1. ");
+    // Opening another note forgets the caret of the last one.
+    set("long enough");
+    ui.invoke_moved(0, 9, 9);
+    set("b");
+    assert!(tool("divider"));
+    assert_eq!(body(), "b\n\n---\n");
+}
+
+#[test]
 fn shortcuts_format_the_selection_and_keep_the_caret() {
     use slint::platform::{Key, WindowEvent};
     i_slint_backend_testing::init_no_event_loop();
@@ -1374,10 +1656,13 @@ fn shortcuts_format_the_selection_and_keep_the_caret() {
     press(&ctrl, "z");
     press(&ctrl, "a");
     press(&ctrl, "l");
-    press(&[], "x");
-    assert_eq!(body(), "[site](https://x)");
+    for c in ["x", ".", "y"] {
+        press(&[], c);
+    }
+    press(&[], &slint::SharedString::from(Key::Return));
+    assert_eq!(body(), "[site](https://x.y)");
     press(&both, "(");
-    assert_eq!(body(), "- [ ] [site](https://x)");
+    assert_eq!(body(), "- [ ] [site](https://x.y)");
 
     ui.set_body("```\ncode\n```".into());
     tick();

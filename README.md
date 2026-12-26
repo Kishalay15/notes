@@ -15,6 +15,16 @@ Every note has a date under its title. It starts as the day you first write in t
 
 With numbers, the day comes first: `5/12/2026` is 5 December.
 
+## Formatting
+
+Buttons format the current line or the selected text. Tap one again to turn it off.
+
+| Always visible | Under More |
+|---|---|
+| Heading, Bullets, Numbers, Checklist, Bold, Italic | Quote, Crossed out, Link, Dividing line, Move in, Move out |
+
+Notes are still plain Markdown files, but the symbols stay hidden while you write. Starting a line with `- `, `1. `, `# ` or `> ` works too. On desktop, bold and italic words look plain while you edit their paragraph.
+
 ## Layout
 
 | Path | Contents |

@@ -37,6 +37,9 @@ impl Snapshot {
         ui.set_edit_warning("".into());
         ui.set_modified(self.modified.into());
         show_day(ui, &self.day);
+        if ui.get_note_id() != self.id.as_str() {
+            ui.set_sel_from(-1);
+        }
         ui.set_note_id(self.id.into());
         ui.set_heading(self.title.into());
         ui.set_body(self.body.into());

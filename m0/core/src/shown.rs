@@ -671,6 +671,26 @@ fn common(a: impl Iterator<Item = u8>, b: impl Iterator<Item = u8>) -> usize {
 /// Turns a marker typed at the start of a line into that kind of line. The first `kept` letters are old.
 fn mark(draft: &mut Draft, kept: usize) {
     let text: String = draft.content.iter().map(|l| l.c).collect();
+    // Lists are copied with the signs they show.
+    let signs = [
+        ("• ", "- "),
+        ("☐ ", "- [ ] "),
+        ("☑ ", "- [x] "),
+        ("│ ", "> "),
+    ];
+    let pasted = signs
+        .iter()
+        .find(|(sign, _)| text.trim_start_matches(' ').starts_with(sign));
+    if let Some((_, marker)) = pasted
+        && kept == 0
+    {
+        let spaces = indent(&text);
+        if draft.prefix.is_empty() {
+            draft.prefix = " ".repeat(spaces.min(MAX_INDENT)) + marker;
+        }
+        draft.content.drain(..spaces + 2);
+        return;
+    }
     let bullet = matches!(draft.prefix.trim_start(), "- " | "* ");
     let task = ["[ ] ", "[x] ", "[X] "].iter().any(|t| text.starts_with(t));
     let length = if bullet && task {
@@ -1467,6 +1487,15 @@ mod tests {
         assert_eq!(edit("a\n---", &format!("a\n{}", &rule[3..]), 2), "a\n");
         assert_eq!(edit("---", &format!("{rule}x"), rule.len() + 1), "---\nx");
         assert_eq!(edit("---\nb", &format!("{rule}b"), rule.len()), "b");
+    }
+
+    #[test]
+    fn copied_lists_stay_lists() {
+        assert_eq!(
+            edit("", "• a\n  ☐ b\n☑ c\n│ d", 17),
+            "- a\n  - [ ] b\n- [x] c\n> d"
+        );
+        assert_eq!(edit("- ", "• • a\n• b", 13), "- a\n- b");
     }
 
     #[test]
