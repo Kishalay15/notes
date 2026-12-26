@@ -82,6 +82,13 @@ def scroll_down():
     shell(f"input swipe {width//2} {height*6//10} {width//2} {height*3//10} 350")
     time.sleep(1)
 
+def scroll_to(label):
+    # How far down a line sits depends on the screen's height.
+    for _ in range(6):
+        if any(label in (i.get("text"),i.get("content-desc")) for i in nodes()):
+            return
+        scroll_down()
+
 def relaunch():
     shell(f"am force-stop {pkg}")
     print(shell(f"am start -W -n {pkg}/dev.notey.MainActivity"),flush=True)
@@ -119,7 +126,8 @@ def card_action(label):
     raise RuntimeError("Could not isolate the sample card")
 
 token="NoteyQA"+str(time.time_ns())[-10:]
-print(shell(f"am start -W -n {pkg}/dev.notey.MainActivity"),flush=True)
+# An open menu or keyboard from before would catch the first taps.
+relaunch()
 touch("New Note")
 tap(next(i for i in nodes() if i.get("class")=="android.widget.EditText"))
 type_text(token)
@@ -208,8 +216,7 @@ assert len(name)==1,name
 note="files/vault/notes/"+Path(name[0]).stem+".md"
 shell(vault+f"'printf \"\\n- [ ] \\360\\237\\232\\200 go\" >> {note}'")
 relaunch()
-scroll_down()
-scroll_down()
+scroll_to("\U0001f680 go")
 # The checkbox shares this name, so pick the text field.
 find("\U0001f680 go")
 tap(next(i for i in nodes() if i.get("text")=="\U0001f680 go" and i.get("class")=="android.widget.EditText"))
@@ -225,8 +232,7 @@ time.sleep(1)
 relaunch()
 find(token)
 find("Tea")
-scroll_down()
-scroll_down()
+scroll_to("last")
 find("\U0001f680 gox")
 find("last")
 assert any(i.get("content-desc")=="last" and i.get("checked")=="true" for i in nodes()),"Leaving lost the last change"
@@ -289,15 +295,21 @@ touch("Note body")
 time.sleep(1)
 width,height=map(int,re.findall(r"\d+",shell("wm size").splitlines()[-1]))
 # Only real key taps leave an unfinished word behind, unlike type_text.
-for x in (.15,.25,.35):
+for x in (.2,.3,.4):
     focus()
     shell(f"input tap {int(width*x)} {int(height*.785)}")
     time.sleep(.3)
 time.sleep(1)
 if not any(i.get("text") and i.get("focused")=="true" for i in nodes()):
     raise RuntimeError("The screen keyboard typed nothing")
-# On short screens the title has scrolled away.
-shell(f"input swipe {width//2} {height*22//100} {width//2} {height*34//100} 300")
+# On short screens the title has scrolled away, and one just out of view is still listed.
+for _ in range(5):
+    title=next((i for i in nodes() if i.get("content-desc")=="Note title"),None)
+    if title is not None:
+        _,top,_,bottom=map(int,re.findall(r"\d+",title.get("bounds")))
+        if bottom-top>60:
+            break
+    shell(f"input swipe {width//2} {height*22//100} {width//2} {height*34//100} 300")
 touch("Note title")
 time.sleep(1)
 type_text("Later title")
@@ -315,7 +327,7 @@ touch("Note body")
 time.sleep(1)
 shell("input keyevent KEYCODE_MOVE_END")
 def screen_keys():
-    for x in (.15,.25,.35):
+    for x in (.2,.3,.4):
         focus()
         shell(f"input tap {int(width*x)} {int(height*.785)}")
         time.sleep(.3)
