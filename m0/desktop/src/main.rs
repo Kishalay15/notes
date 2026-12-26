@@ -1073,6 +1073,8 @@ fn editor() -> Result<Editor, slint::PlatformError> {
         ui.set_caret_anchor(start);
         ui.set_caret(end);
         ui.set_found_row(row);
+        // The field has no focus, so it reports no selection for the buttons.
+        moved(&ui, row, start, end);
     });
     let weak = ui.as_weak();
     ui.on_end_find(move || {
@@ -1574,6 +1576,22 @@ fn buttons_and_hidden_symbols() {
         ui.invoke_move_caret(ui.get_sel_to());
     }
     assert_eq!(body(), odd);
+
+    // A highlighted match is what the buttons change.
+    set("keep this\n# find *me*");
+    ui.invoke_moved(0, 0, 9);
+    ui.set_needle("me".into());
+    ui.invoke_find(0);
+    assert!(ui.get_active().line == "heading" && ui.get_active().look.italic);
+    assert!(tool("bold"));
+    assert_eq!(body(), "keep this\n# find ***me***");
+
+    // Backspace joins a code block to the item above, with the caret between them.
+    set("- a📝\n```\ncode\n```");
+    ui.invoke_edit(0, "• a📝```\ncode\n```".into(), 9);
+    assert_eq!(ui.get_sel_from(), 7);
+    assert!(ui.invoke_format(0, 9, 9, "1".into(), false));
+    assert!(body().starts_with("# a📝"), "{}", body());
 
     // Without a caret, buttons work at the end.
     set("a");

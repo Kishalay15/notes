@@ -513,16 +513,20 @@ pub fn type_into(
     if keeps_foot {
         draft.prefix = foot.prefix.into();
     }
-    if !next.is_empty() {
+    let continues = !next.is_empty();
+    if continues {
         draft.prefix = next;
     }
 
     let count = drafts.len();
     let mut out = String::from(&source[..block.start + head.start]);
     let mut start = caret_at(caret.min(from));
+    let mut last_line = 0;
     for (i, mut draft) in drafts.into_iter().enumerate() {
         let inner = inner && first == 0 && i == 0;
-        let code = head.code || foot.code && i + 1 == count;
+        // Text in front of a fence makes it an ordinary line.
+        let fence = i > 0 || kept == 0 && draft.prefix.is_empty();
+        let code = head.code || foot.code && i + 1 == count && fence;
         if !code && !inner && !(keeps_foot && i + 1 == count) {
             mark(&mut draft, if i == 0 { kept } else { 0 });
         }
@@ -538,7 +542,7 @@ pub fn type_into(
         }
         let (text, atoms) = if code {
             let text: String = draft.content.iter().map(|l| l.c).collect();
-            let atoms = literal(&text, 0, &Styles::default());
+            let atoms = literal(&text, draft.prefix.len(), &Styles::default());
             (text, atoms)
         } else {
             write(&draft.prefix, &draft.content, inner)
@@ -548,11 +552,19 @@ pub fn type_into(
             let atom = before.checked_sub(1).and_then(|i| atoms.get(i));
             start = out.len() + atom.map_or(draft.prefix.len(), |a| a.end);
         }
+        last_line = out.len();
         out.push_str(&draft.prefix);
         out.push_str(&text);
         out.push_str(draft.eol);
     }
     let rest = foot.start + foot.body.len() + foot.eol.len();
+    let mut added = out.len()..out.len();
+    let mut kept_from = (out.len(), block.start + rest);
+    if continues {
+        added.start = last_line;
+    } else if keeps_foot {
+        kept_from = (last_line, block.start + foot.start);
+    }
     if caret > shift(foot_ends) {
         // The caret stayed on a later line.
         start = caret_at(caret + old.len() - new.len()) + out.len() - block.start - rest;
@@ -570,7 +582,7 @@ pub fn type_into(
         typing,
     };
     if old.matches('\n').count() != new.matches('\n').count() && !head.code {
-        renumber(&mut edited, line_start);
+        renumber(&mut edited, source, line_start, added, kept_from);
     }
     Ok(edited)
 }
@@ -727,8 +739,6 @@ fn write(prefix: &str, content: &[Letter], inner: bool) -> (String, Vec<Atom>) {
     settle(&mut tidy, space);
     let mut trimmed = tidy.clone();
     settle(&mut trimmed, soft);
-    let mut plain = content.to_vec();
-    plain.iter_mut().for_each(|l| l.styles = Styles::default());
     // Overlapping styles can be written when the space between them has none.
     let mut apart = tidy.clone();
     for i in 1..apart.len().max(1) - 1 {
@@ -736,29 +746,78 @@ fn write(prefix: &str, content: &[Letter], inner: bool) -> (String, Vec<Atom>) {
             apart[i].styles = Styles::default();
         }
     }
-    for letters in [&tidy, &apart, &trimmed, &plain] {
+    let same = |(a, l): (&Atom, &Letter)| a.c == l.c && a.styles == l.styles;
+    let attempt = |letters: &[Letter]| {
         for escape in [Escape::Never, Escape::Typed, Escape::All] {
             for italic in ['*', '_'] {
                 let text = spell(letters, escape, italic);
-                let body = format!("{prefix}{text}");
                 if text.trim_start().starts_with("```") || text.trim_start().starts_with("~~~") {
                     continue;
                 }
+                let body = format!("{prefix}{text}");
                 let read = lines(&body, inner).swap_remove(0);
-                let same = |(a, l): (&Atom, &Letter)| a.c == l.c && a.styles == l.styles;
                 if !read.code
                     && read.prefix == prefix
                     && read.content.len() == letters.len()
                     && read.content.iter().zip(letters).all(same)
                 {
-                    return (text, read.content);
+                    return Some((text, read.content));
                 }
             }
         }
+        None
+    };
+    if let Some(written) = [&tidy, &apart, &trimmed]
+        .into_iter()
+        .find_map(|l| attempt(l))
+    {
+        return written;
     }
-    let text = spell(&plain, Escape::All, '*');
+    // Drop one style at a time where the text reads back wrong, so that links elsewhere survive.
+    // shortcut: 50 repairs, then the whole line loses its styles. Raise it if real notes get there.
+    for _ in 0..50 {
+        let read = inline(&spell(&tidy, Escape::All, '*'), 0);
+        let wrong = read
+            .iter()
+            .zip(&tidy)
+            .take_while(|pair| same(*pair))
+            .count();
+        if !drop_style(&mut tidy, wrong) {
+            break;
+        }
+        if let Some(written) = attempt(&tidy) {
+            return written;
+        }
+    }
+    tidy.iter_mut().for_each(|l| l.styles = Styles::default());
+    let text = spell(&tidy, Escape::All, '*');
     let atoms = inline(&text, prefix.len());
     (text, atoms)
+}
+
+/// Takes one style from the stretch of letters at `at`, or the nearest that has one. Links go last.
+fn drop_style(letters: &mut [Letter], at: usize) -> bool {
+    let drops: [(fn(&Styles) -> bool, fn(&mut Styles)); 3] = [
+        (
+            |s| s.bold || s.italic || s.strike,
+            |s| (s.bold, s.italic, s.strike) = (false, false, false),
+        ),
+        (|s| s.code, |s| s.code = false),
+        (|s| s.link.is_some(), |s| s.link = None),
+    ];
+    for (has, clear) in drops {
+        let near = (at..letters.len()).chain((0..at.min(letters.len())).rev());
+        let Some(at) = near.into_iter().find(|i| has(&letters[*i].styles)) else {
+            continue;
+        };
+        let first = letters[..at].iter().rposition(|l| !has(&l.styles));
+        let rest = &mut letters[first.map_or(0, |i| i + 1)..];
+        rest.iter_mut()
+            .take_while(|l| has(&l.styles))
+            .for_each(|l| clear(&mut l.styles));
+        return true;
+    }
+    false
 }
 
 /// Markdown marks must touch a word, so `edge` characters only keep a style between two that have it.
@@ -992,7 +1051,10 @@ pub fn press(
             let nests = !matches!(button, Button::Heading | Button::Quote);
             Some(" ".repeat(if nests { spaces.min(MAX_INDENT) } else { 0 }) + marker)
         });
-        renumber(&mut edited, top);
+        let last = &all[picked.end - 1];
+        let rest = last.start + last.body.len() + last.eol.len();
+        let end = edited.text.len() - (source.len() - rest);
+        renumber(&mut edited, source, top, top..end, (end, rest));
         return Ok(edited);
     }
 
@@ -1005,7 +1067,7 @@ pub fn press(
         }) {
             return Err("cannot move this line".into());
         }
-        let mut edited = rewrite(source, &all, picked, &range, |i, _| {
+        let mut edited = rewrite(source, &all, picked.clone(), &range, |i, _| {
             let (spaces, marker) = list_marker(all[i].prefix)?;
             let spaces = match button {
                 Button::MoveIn => (spaces + 2).min(MAX_INDENT),
@@ -1018,7 +1080,10 @@ pub fn press(
             };
             Some(" ".repeat(spaces) + marker)
         });
-        renumber(&mut edited, top);
+        let last = &all[picked.end - 1];
+        let rest = last.start + last.body.len() + last.eol.len();
+        let end = edited.text.len() - (source.len() - rest);
+        renumber(&mut edited, source, top, top..end, (end, rest));
         return Ok(edited);
     }
 
@@ -1284,8 +1349,38 @@ fn rewrite<'a>(
     }
 }
 
-/// Counts numbered items on from the first of their list. Items above `from` keep their numbers.
-fn renumber(edited: &mut Edited, from: usize) {
+/// The number of the item above each numbered item, at the same level.
+#[derive(Default)]
+struct Counts(Vec<(usize, u64)>);
+
+impl Counts {
+    fn above(&mut self, indent: usize) -> Option<u64> {
+        self.0.retain(|(level, _)| *level <= indent);
+        self.0
+            .pop_if(|(level, _)| *level == indent)
+            .map(|(_, count)| count)
+    }
+}
+
+fn number(marker: &str) -> Option<u64> {
+    marker.strip_suffix(". ")?.parse().ok()
+}
+
+fn opens_code(line: &str) -> bool {
+    ["```", "~~~"]
+        .iter()
+        .any(|f| line.trim_start().starts_with(f))
+}
+
+/// Counts on the items in `added`, and those below that counted on in `source` too. Others keep their
+/// number, as `31. Dec` is a date. From the first of `kept_from` the lines are those from its second in `source`.
+fn renumber(
+    edited: &mut Edited,
+    source: &str,
+    from: usize,
+    added: Range<usize>,
+    kept_from: (usize, usize),
+) {
     let text = &edited.text;
     let mut top = from;
     while top > 0 {
@@ -1295,44 +1390,60 @@ fn renumber(edited: &mut Edited, from: usize) {
         }
         top = above;
     }
+    let mut counted = vec![];
+    let mut counts = Counts::default();
+    let mut at = top;
+    for line in source[top..].split_inclusive('\n') {
+        if opens_code(line) || at >= kept_from.1 && list_marker(line).is_none() {
+            break;
+        }
+        if let Some((indent, marker)) = list_marker(line) {
+            let above = counts.above(indent);
+            if let Some(number) = number(marker) {
+                if above.and_then(|n| n.checked_add(1)) == Some(number) {
+                    counted.push(at);
+                }
+                counts.0.push((indent, number));
+            }
+        }
+        at += line.len();
+    }
+
     let (start, end) = (edited.start, edited.end);
     let mut out = String::new();
-    let mut counts: Vec<(usize, u64)> = vec![];
+    let mut counts = Counts::default();
     let mut at = top;
     for line in text[top..].split_inclusive('\n') {
         let item = list_marker(line);
-        let fence = ["```", "~~~"]
-            .iter()
-            .any(|f| line.trim_start().starts_with(f));
-        if fence || item.is_none() && at >= end {
+        if opens_code(line) || item.is_none() && at >= end {
             break;
         }
         let mut digits = 0..0;
-        let mut number = String::new();
+        let mut new = String::new();
         if let Some((indent, marker)) = item {
-            counts.retain(|(level, _)| *level <= indent);
-            let count = counts.iter().position(|(level, _)| *level == indent);
-            let old = marker
-                .strip_suffix(". ")
-                .and_then(|n| n.parse::<u64>().ok());
-            match (count, old) {
-                (Some(i), Some(old)) => {
-                    let next = counts[i].1.saturating_add(1);
-                    counts[i].1 = if at < from { old } else { next };
-                    if counts[i].1 != old {
-                        digits = indent..indent + marker.len() - 2;
-                        number = next.to_string();
-                    }
+            let above = counts.above(indent);
+            if let Some(old) = number(marker) {
+                let was = match at.checked_sub(kept_from.0) {
+                    Some(0) => Some(kept_from.1),
+                    Some(_) => (at + source.len()).checked_sub(text.len()),
+                    None => None,
+                };
+                let counts_on =
+                    added.contains(&at) || was.is_some_and(|at| counted.binary_search(&at).is_ok());
+                let next = above
+                    .filter(|_| counts_on)
+                    .map_or(old, |n| n.saturating_add(1));
+                if next != old {
+                    digits = indent..indent + marker.len() - 2;
+                    new = next.to_string();
                 }
-                (None, Some(old)) => counts.push((indent, old)),
-                (Some(i), None) => drop(counts.remove(i)),
-                _ => (),
+                counts.0.push((indent, next));
             }
         } else if !line.trim().is_empty() {
-            counts.clear();
+            counts.0.clear();
         }
         out.push_str(&line[..digits.start]);
-        out.push_str(&number);
+        out.push_str(&new);
         out.push_str(&line[digits.end..]);
         at += line.len();
         let moved = |old: usize| old + top + out.len() - at;
@@ -1487,6 +1598,72 @@ mod tests {
         assert_eq!(edit("a\n---", &format!("a\n{}", &rule[3..]), 2), "a\n");
         assert_eq!(edit("---", &format!("{rule}x"), rule.len() + 1), "---\nx");
         assert_eq!(edit("---\nb", &format!("{rule}b"), rule.len()), "b");
+    }
+
+    #[test]
+    fn a_style_that_cannot_be_written_costs_nothing_else() {
+        let pressed = |source: &str, picked: &str| {
+            let shown = show(source, false);
+            let at = shown.text.find(picked).unwrap();
+            let range = shown.source(at)..shown.source(at + picked.len());
+            press(source, Some(range), None, Bold).unwrap().text
+        };
+        let links = "この[サイト](https://bank.example)を見て。[店](https://shop.example)";
+        assert_eq!(pressed(links, "サイトを見て"), links);
+        let code = "Use `ls`s and [Shop](https://shop.example) **now**";
+        assert_eq!(pressed(code, "ls"), code);
+        let bank = "See [Bank](https://bank.example) **`today`** or *so*";
+        let plain = Styles::default();
+        let new = "See Bank todays or so";
+        let e = type_into(bank, 0..bank.len(), new, 15, Some(&plain)).unwrap();
+        assert_eq!(e.text, "See [Bank](https://bank.example) `today`s or *so*");
+    }
+
+    #[test]
+    fn typed_numbers_are_not_corrected() {
+        for (source, new, caret, expected) in [
+            ("24. D\n31. D", "24. D\n31. D\n", 12, "24. D\n31. D\n32. "),
+            (
+                "1999. a\n2005. b",
+                "1999. a\n2005. b\n",
+                16,
+                "1999. a\n2005. b\n2006. ",
+            ),
+            (
+                "- a\n3. x\n8. y",
+                "• a\n\n3. x\n8. y",
+                6,
+                "- a\n- \n3. x\n8. y",
+            ),
+            (
+                "1. a\n5. b\n6. c",
+                "1. a\n\n5. b\n6. c",
+                5,
+                "1. a\n2. \n5. b\n6. c",
+            ),
+            (
+                "1. a **b**\n2. __c__",
+                "1. a \nb\n2. c",
+                6,
+                "1. a \n2. **b**\n3. __c__",
+            ),
+        ] {
+            assert_eq!(edit(source, new, caret), expected, "{source:?}");
+        }
+        assert_eq!(
+            on("a||\n1999. x\n2005. y", Heading),
+            "# a||\n1999. x\n2005. y"
+        );
+    }
+
+    #[test]
+    fn joining_a_code_block_keeps_the_line_and_caret() {
+        let source = "- say \\*hi\\* **📝**\n```\ncode\n```";
+        let new = "• say *hi* 📝```\ncode\n```";
+        let e = type_into(source, 0..source.len(), new, "• say *hi* 📝".len(), None).unwrap();
+        assert!(e.text.starts_with("- say \\*hi\\* **📝**"), "{}", e.text);
+        assert_eq!(show(&e.text, false).visible(e.start), "• say *hi* 📝".len());
+        assert_eq!(edit("\n```\n*a*\n```", "```\n*a*\n```", 0), "```\n*a*\n```");
     }
 
     #[test]
