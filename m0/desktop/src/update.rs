@@ -50,7 +50,8 @@ fn curl(address: &str) -> Command {
     } else {
         "curl".into()
     });
-    command.args(["-fsSL", "-A", "Notey", "--connect-timeout", "15"]);
+    // -q first: a personal .curlrc must not add anything to the request.
+    command.args(["-q", "-fsSL", "-A", "Notey", "--connect-timeout", "15"]);
     command.args(["--speed-limit", "1", "--speed-time", "30", address]);
     if !cfg!(debug_assertions) {
         command.args(["--proto", "=https"]);
@@ -150,7 +151,14 @@ fn install_on_click(ui: &Editor, copy: Arc<Copy>, found: Found, restart: Arc<Ato
                     ui.set_update_progress(if part >= 1. { -1. } else { part });
                 });
             };
-            let result = install(&copy, &update, &stop, progress);
+            let save = || {
+                let (saved, answer) = std::sync::mpsc::channel();
+                let asked = weak.upgrade_in_event_loop(move |ui| {
+                    let _ = saved.send(ui.invoke_update_save());
+                });
+                asked.is_ok() && answer.recv() == Ok(true)
+            };
+            let result = install(&copy, &update, &stop, progress, save);
             let _ = weak.upgrade_in_event_loop(move |ui| {
                 ui.set_update_progress(-1.);
                 ui.set_update_installing(false);
@@ -159,7 +167,6 @@ fn install_on_click(ui: &Editor, copy: Arc<Copy>, found: Found, restart: Arc<Ato
                         restart.store(true, Relaxed);
                         ui.set_update_shown(false);
                         ui.set_update_version("".into());
-                        // Saves the open note like any other close.
                         ui.window()
                             .dispatch_event(slint::platform::WindowEvent::CloseRequested);
                     }
@@ -177,8 +184,15 @@ fn install(
     update: &Update,
     stop: &AtomicBool,
     progress: impl Fn(f32),
+    save: impl Fn() -> bool,
 ) -> Result<(), String> {
-    let folder = tempfile::tempdir().map_err(|e| format!("No room for the download: {e}"))?;
+    let mut folder = tempfile::Builder::new();
+    // Nobody else may change the file between the check and the install.
+    #[cfg(unix)]
+    folder.permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700));
+    let folder = folder
+        .tempdir()
+        .map_err(|e| format!("No room for the download: {e}"))?;
     let name = update.url.rsplit('/').next().unwrap_or_default();
     let file = folder.path().join(name);
     // The test server keeps the files next to its list.
@@ -213,6 +227,9 @@ fn install(
         return Err("The download was stopped.".into());
     }
     progress(1.);
+    if !save() {
+        return Err("Your note could not be saved, so nothing was installed.".into());
+    }
     if cfg!(windows) {
         return swap(&copy.exe, &file).map_err(|e| {
             format!("Notey could not be replaced in its folder: {e}. The old version still works.")
@@ -238,7 +255,9 @@ fn swap(exe: &Path, new: &Path) -> io::Result<()> {
     let old = exe.with_extension("old");
     // Copied next to it first, so that only renames can go wrong once the old one moves.
     let ready = exe.with_extension("new");
-    std::fs::copy(new, &ready)?;
+    std::fs::copy(new, &ready).inspect_err(|_| {
+        let _ = std::fs::remove_file(&ready);
+    })?;
     let _ = std::fs::remove_file(&old);
     let moved = std::fs::rename(exe, &old);
     let result = moved.and_then(|_| {
@@ -274,13 +293,76 @@ mod tests {
     }
 
     #[test]
+    fn keys_stay_in_the_popup() {
+        use slint::platform::{Key, WindowEvent};
+        i_slint_backend_testing::init_no_event_loop();
+        let ui = crate::editor().unwrap();
+        ui.set_body("hello".into());
+        crate::update(&ui);
+        ui.show().unwrap();
+        let settle = || i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(400));
+        let press = |text: slint::SharedString| {
+            ui.window()
+                .dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+            ui.window()
+                .dispatch_event(WindowEvent::KeyReleased { text });
+            settle();
+        };
+        let pressed = std::rc::Rc::new(std::cell::RefCell::new(String::new()));
+        let log = pressed.clone();
+        ui.on_navigate(move |_| log.borrow_mut().push_str("navigate "));
+        let log = pressed.clone();
+        ui.on_update_now(move || log.borrow_mut().push_str("now "));
+        let log = pressed.clone();
+        ui.on_update_later(move || log.borrow_mut().push_str("later "));
+        let log = pressed.clone();
+        ui.on_update_cancel(move || log.borrow_mut().push_str("cancel "));
+        ui.window()
+            .dispatch_event(WindowEvent::WindowActiveChanged(true));
+        ui.set_update_shown(true);
+        settle();
+        for key in [Key::Backtab, Key::Tab] {
+            for _ in 0..12 {
+                press(key.into());
+                press("z".into());
+            }
+        }
+        assert_eq!(ui.get_body(), "hello");
+        assert_eq!(pressed.take(), "");
+        press(Key::Return.into());
+        press(Key::Tab.into());
+        press(Key::Return.into());
+        assert_eq!(pressed.take(), "now later ");
+        // The keyboard still works while downloading, and after a problem.
+        ui.set_update_progress(0.5);
+        settle();
+        press(Key::Return.into());
+        ui.set_update_progress(-1.);
+        ui.set_update_installing(true);
+        settle();
+        press(Key::Return.into());
+        press(Key::Escape.into());
+        ui.set_update_installing(false);
+        ui.set_update_problem("Stopped".into());
+        settle();
+        press(Key::Escape.into());
+        assert_eq!(pressed.take(), "cancel later ");
+        assert_eq!(ui.get_body(), "hello");
+    }
+
+    #[test]
     fn popup_waits_and_remembers() {
         i_slint_backend_testing::init_no_event_loop();
         let later = tempfile::tempdir().unwrap();
         let later = later.path().join("later");
         let ui = crate::editor().unwrap();
         ui.show().unwrap();
-        let settle = || i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(50));
+        let settle = || {
+            // Once to start the delay, once to let it pass.
+            for _ in 0..2 {
+                i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(400));
+            }
+        };
         let found = Found::default();
         popup(&ui, later.clone(), found.clone());
         let update = |version: &str| Update {

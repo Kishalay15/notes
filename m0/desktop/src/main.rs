@@ -244,11 +244,15 @@ slint::slint! {
         in-out property <float> update-progress: -1;
         in-out property <bool> update-installing;
         in property <string> update-note;
+        // Whether everything typed is on the device.
+        callback update-save() -> bool;
         callback update-now();
         callback update-later();
         callback update-cancel();
-        property <bool> update-quiet: root.update-asking && (root.listing || !root.can-undo);
-        changed update-quiet => { if root.update-quiet { root.update-asking = false; root.update-shown = true; } }
+        changed update-shown => { if !root.update-shown { keys.focus(); } }
+        // Waits a moment, so that a page opening just now does not take the keyboard from the popup.
+        Timer { interval: 300ms; running: root.update-asking && !root.busy && (root.listing || !root.can-undo);
+            triggered => { root.update-asking = false; root.update-shown = true; } }
         pure callback shown(string, bool) -> styled-text;
         // While held, clicks pass through the fields to the links below them.
         property <bool> ctrl;
@@ -642,28 +646,45 @@ slint::slint! {
         }
         if root.update-shown: Rectangle {
             background: #000000a0;
-            property <bool> busy: root.update-progress >= 0 || root.update-installing;
             // Clicks and keys stay with the popup.
             TouchArea { scroll-event(e) => { accept } }
             gate := FocusScope {
-                init => { self.focus(); }
-                key-pressed(e) => { if e.text == Key.Escape && !busy { root.update-later(); } return e.text == Key.Tab || e.text == Key.Backtab ? reject : accept; }
+                property <bool> second-picked;
+                property <int> step: root.update-installing ? 2 : root.update-progress >= 0 ? 1 : 0;
+                property <bool> busy: self.step > 0;
+                function pick() {
+                    if root.update-installing { self.focus(); }
+                    else if self.busy || self.second-picked { second.focus(); }
+                    else { first.focus(); }
+                }
+                function key(e: KeyEvent) -> EventResult {
+                    if e.text == Key.Tab || e.text == Key.Backtab { self.second-picked = !self.second-picked; self.pick(); return accept; }
+                    if e.text == Key.Escape {
+                        if root.update-progress >= 0 { root.update-cancel(); } else if !self.busy { root.update-later(); }
+                        return accept;
+                    }
+                    return reject;
+                }
+                init => { self.pick(); }
+                changed step => { self.second-picked = false; self.pick(); }
+                capture-key-pressed(e) => { self.key(e) }
+                key-pressed(e) => { self.key(e); return accept; }
                 Rectangle {
                     width: min(root.width - 48px, 440px); height: box.preferred-height;
                     background: Theme.paper; border-radius: 4px; border-width: 2px; border-color: Theme.line;
                     box := VerticalLayout { padding: 24px; spacing: 16px;
                         Label { text: "An update is ready"; color: Theme.primary; font-size: 24px; }
                         if root.update-problem != "": Text { text: root.update-problem; color: Theme.error; wrap: word-wrap; }
-                        if !busy: Text { text: "Notey " + root.update-version + ". Your notes stay where they are." + root.update-note; color: Theme.ink; wrap: word-wrap; }
+                        if !gate.busy: Text { text: "Notey " + root.update-version + ". Your notes stay where they are." + root.update-note; color: Theme.ink; wrap: word-wrap; }
                         if root.update-installing: Text { text: "Installing… Notey will open again by itself."; color: Theme.ink; wrap: word-wrap; }
                         if root.update-progress >= 0: Text { text: "Downloading… " + floor(root.update-progress * 100) + "%"; color: Theme.ink; }
                         if root.update-progress >= 0: Rectangle { height: 8px; background: Theme.strip; border-radius: 4px;
                             accessible-role: progress-indicator; accessible-value: floor(root.update-progress * 100) + "%";
                             Rectangle { x: 0px; width: parent.width * min(1, root.update-progress); background: Theme.primary; border-radius: 4px; } }
                         HorizontalLayout { alignment: end; spacing: 8px;
-                            if root.update-progress >= 0: Action { label: "Cancel"; glyph: @image-url("../assets/icons/icon_back.svg"); clicked => { root.update-cancel(); } }
-                            if !busy: Action { label: "Not now"; glyph: @image-url("../assets/icons/icon_back.svg"); clicked => { root.update-later(); } }
-                            if !busy: Action { label: root.update-problem == "" ? "Update now" : "Try again"; primary: true; glyph: @image-url("../assets/icons/icon_update.svg"); clicked => { root.update-now(); } }
+                            second := Action { label: root.update-progress >= 0 ? "Cancel" : "Not now"; enabled: !root.update-installing; glyph: @image-url("../assets/icons/icon_back.svg");
+                                clicked => { if gate.busy { root.update-cancel(); } else { root.update-later(); } } }
+                            first := Action { label: root.update-problem == "" ? "Update now" : "Try again"; primary: true; enabled: !gate.busy; glyph: @image-url("../assets/icons/icon_update.svg"); clicked => { root.update-now(); } }
                         }
                     }
                 }

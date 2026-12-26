@@ -36,6 +36,7 @@ object Updater {
     private lateinit var app: Context
     private var download: Job? = null
     private var allowed = true
+    private var resumed = false
     private val folder get() = app.cacheDir.resolve("update")
     private val later get() = app.filesDir.resolve("update-later").absolutePath
     private fun now() = (System.currentTimeMillis() / 1000).toULong()
@@ -105,6 +106,8 @@ object Updater {
             try {
                 val file = withContext(Dispatchers.IO) { fetch(update) }
                 check(DraftSession.saved()) { "Your note could not be saved, so nothing was installed." }
+                // Android opens the installer only while Notey is on screen.
+                while (!resumed) delay(200)
                 allowed = app.packageManager.canRequestPackageInstalls()
                 installing = true
                 val uri = FileProvider.getUriForFile(app, app.packageName + ".update", file)
@@ -124,8 +127,11 @@ object Updater {
         }
     }
 
-    /** Back from Android's installer with this version still running. */
-    fun returned() {
+    fun paused() { resumed = false }
+
+    /** Also runs after Android's installer, with this version still there. */
+    fun resumed() {
+        resumed = true
         if (!installing) return
         installing = false
         // Android goes back to Notey, not to its installer, once installs are allowed.

@@ -472,12 +472,25 @@ pub fn attach(ui: &Editor, mut draft: Draft) {
     });
 
     let weak = ui.as_weak();
+    let worker = tx.clone();
+    ui.on_update_save(move || {
+        let Some(ui) = weak.upgrade().filter(|ui| !ui.get_busy()) else {
+            return false;
+        };
+        let (response, done) = mpsc::channel();
+        worker
+            .send(Request::Flush(Snapshot::capture(&ui), response))
+            .is_ok()
+            && matches!(done.recv(), Ok(Ok(())))
+    });
+    let weak = ui.as_weak();
     ui.window().on_close_requested(move || {
         let _keep_poll_alive = &poll;
         let Some(ui) = weak.upgrade() else {
             return CloseRequestResponse::HideWindow;
         };
-        if ui.get_busy() {
+        // Closing halfway through an install could leave no working program.
+        if ui.get_busy() || ui.get_update_installing() {
             return CloseRequestResponse::KeepWindowShown;
         }
         timer.stop();
@@ -506,6 +519,21 @@ pub fn attach(ui: &Editor, mut draft: Draft) {
 mod tests {
     use super::*;
     use tempfile::tempdir;
+
+    #[test]
+    fn an_update_waits_for_the_note() {
+        i_slint_backend_testing::init_no_event_loop();
+        let dir = tempdir().unwrap();
+        let ui = crate::editor().unwrap();
+        assert!(!ui.invoke_update_save());
+        attach(&ui, Draft::open(dir.path(), "test").unwrap());
+        ui.set_body("just typed".into());
+        assert!(ui.invoke_update_save());
+        let note = dir.path().join(format!("notes/{}.md", ui.get_note_id()));
+        assert_eq!(std::fs::read_to_string(note).unwrap(), "just typed");
+        ui.set_body("a".repeat(2_000_001).into());
+        assert!(!ui.invoke_update_save());
+    }
 
     #[test]
     fn exports_never_replace_an_existing_file() {

@@ -557,11 +557,12 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
-        Updater.returned()
+        Updater.resumed()
     }
 
     override fun onPause() {
         DraftSession.flush()
+        Updater.paused()
         super.onPause()
     }
 }
