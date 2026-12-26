@@ -1,4 +1,5 @@
 mod storage;
+mod update;
 use notey_core::shown::{Button, Edited, Shown, Styles, active, press, show, type_into};
 use slint::{ComponentHandle, Model, ModelRc, VecModel};
 use std::ops::Range;
@@ -234,6 +235,20 @@ slint::slint! {
         callback moved(int, int, int);
         callback tool(string, string) -> bool;
         in-out property <bool> linking;
+        // A newer version, or nothing. The popup waits until nobody is writing.
+        in property <string> update-version;
+        in-out property <bool> update-asking;
+        in-out property <bool> update-shown;
+        in-out property <string> update-problem;
+        // Below 0 when nothing is being downloaded.
+        in-out property <float> update-progress: -1;
+        in-out property <bool> update-installing;
+        in property <string> update-note;
+        callback update-now();
+        callback update-later();
+        callback update-cancel();
+        property <bool> update-quiet: root.update-asking && (root.listing || !root.can-undo);
+        changed update-quiet => { if root.update-quiet { root.update-asking = false; root.update-shown = true; } }
         pure callback shown(string, bool) -> styled-text;
         // While held, clicks pass through the fields to the links below them.
         property <bool> ctrl;
@@ -370,6 +385,8 @@ slint::slint! {
                         Label { color: Theme.primary; text: root.in-trash ? "Trash" : "All Notes"; font-size: 30px; }
                         Text { text: root.in-trash ? ">_ Restore any note below to put it back in All Notes." : ">_ Click any note below to open and edit it."; color: Theme.support; wrap: word-wrap; }
                     }
+                    if !root.in-trash && root.update-version != "": Action { label: "Update"; primary: true; glyph: @image-url("../assets/icons/icon_update.svg");
+                        clicked => { root.update-problem = ""; root.update-shown = true; } }
                     if !root.in-trash: Action { label: "Import or Save Backup"; glyph: @image-url("../assets/icons/icon_backup.svg"); clicked => { root.files = !root.files; } }
                     if root.in-trash && root.notes.length > 0: Action { label: "Empty Trash"; glyph: @image-url("../assets/icons/icon_trash.svg");
                         danger: true; enabled: !root.busy; clicked => { root.confirm-delete-id = ""; root.confirm-empty = true; } }
@@ -620,6 +637,35 @@ slint::slint! {
                         root.notes.length + (root.notes.length == 1 ? " note" : " notes") + " saved on this device") : root.status;
                         color: root.status == "Saved on this device" ? Theme.success : Theme.support; wrap: word-wrap; }
                     if !root.listing: Text { color: Theme.support; font-size: 14px; text: root.count + (root.count == 1 ? " word" : " words"); vertical-alignment: center; }
+                }
+            }
+        }
+        if root.update-shown: Rectangle {
+            background: #000000a0;
+            property <bool> busy: root.update-progress >= 0 || root.update-installing;
+            // Clicks and keys stay with the popup.
+            TouchArea { scroll-event(e) => { accept } }
+            gate := FocusScope {
+                init => { self.focus(); }
+                key-pressed(e) => { if e.text == Key.Escape && !busy { root.update-later(); } return e.text == Key.Tab || e.text == Key.Backtab ? reject : accept; }
+                Rectangle {
+                    width: min(root.width - 48px, 440px); height: box.preferred-height;
+                    background: Theme.paper; border-radius: 4px; border-width: 2px; border-color: Theme.line;
+                    box := VerticalLayout { padding: 24px; spacing: 16px;
+                        Label { text: "An update is ready"; color: Theme.primary; font-size: 24px; }
+                        if root.update-problem != "": Text { text: root.update-problem; color: Theme.error; wrap: word-wrap; }
+                        if !busy: Text { text: "Notey " + root.update-version + ". Your notes stay where they are." + root.update-note; color: Theme.ink; wrap: word-wrap; }
+                        if root.update-installing: Text { text: "Installing… Notey will open again by itself."; color: Theme.ink; wrap: word-wrap; }
+                        if root.update-progress >= 0: Text { text: "Downloading… " + floor(root.update-progress * 100) + "%"; color: Theme.ink; }
+                        if root.update-progress >= 0: Rectangle { height: 8px; background: Theme.strip; border-radius: 4px;
+                            accessible-role: progress-indicator; accessible-value: floor(root.update-progress * 100) + "%";
+                            Rectangle { x: 0px; width: parent.width * min(1, root.update-progress); background: Theme.primary; border-radius: 4px; } }
+                        HorizontalLayout { alignment: end; spacing: 8px;
+                            if root.update-progress >= 0: Action { label: "Cancel"; glyph: @image-url("../assets/icons/icon_back.svg"); clicked => { root.update-cancel(); } }
+                            if !busy: Action { label: "Not now"; glyph: @image-url("../assets/icons/icon_back.svg"); clicked => { root.update-later(); } }
+                            if !busy: Action { label: root.update-problem == "" ? "Update now" : "Try again"; primary: true; glyph: @image-url("../assets/icons/icon_update.svg"); clicked => { root.update-now(); } }
+                        }
+                    }
                 }
             }
         }
@@ -1235,12 +1281,33 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 .into(),
         );
     } else {
-        let draft =
-            notey_core::vault::Draft::open_editor(&storage::default_path()?, std::env::consts::OS)?;
-        storage::attach(&ui, draft);
+        storage::attach(&ui, open_vault(&storage::default_path()?)?);
     }
+    let restart = update::attach(&ui, config.join("notey").join("update-later"));
     update(&ui);
-    Ok(ui.run()?)
+    ui.run()?;
+    if let Some(program) = restart() {
+        std::process::Command::new(program)
+            .arg(update::RESTARTED)
+            .spawn()?;
+    }
+    Ok(())
+}
+
+fn open_vault(path: &std::path::Path) -> std::io::Result<notey_core::vault::Draft> {
+    let mut tries = if std::env::args().any(|arg| arg == update::RESTARTED) {
+        50
+    } else {
+        0
+    };
+    loop {
+        match notey_core::vault::Draft::open_editor(path, std::env::consts::OS) {
+            // The version before this one is still closing.
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock && tries > 0 => tries -= 1,
+            result => return result,
+        }
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    }
 }
 
 #[test]

@@ -25,6 +25,12 @@ Buttons format the current line or the selected text. Tap one again to turn it o
 
 Notes are still plain Markdown files, but the symbols stay hidden while you write. Starting a line with `- `, `1. `, `# ` or `> ` works too. On desktop, bold and italic words look plain while you edit their paragraph.
 
+## Updates
+
+From 0.1.0-beta.4 on, the installed app looks for a newer release on GitHub when it opens and every 6 hours after that. A popup then offers **Update now** or **Not now**. After **Not now** it asks again in 3 days, and an **Update** button stays in All Notes until then.
+
+The check only asks GitHub for the public list of releases. Notes and names are never sent. Every download is compared with the checksum GitHub lists for it before it is installed.
+
 ## Layout
 
 | Path | Contents |

@@ -24,7 +24,7 @@ Version: ${version/-/\~}
 Architecture: amd64
 Maintainer: Kishalay15 <Kishalay15@users.noreply.github.com>
 Section: editors
-Depends: libc6 (>= 2.35), libgcc-s1, libfontconfig1, libx11-6, libx11-xcb1, libxcb1, libxcursor1, libxi6, libxkbcommon0, libxkbcommon-x11-0
+Depends: libc6 (>= 2.35), curl, pkexec | policykit-1, libgcc-s1, libfontconfig1, libx11-6, libx11-xcb1, libxcb1, libxcursor1, libxi6, libxkbcommon0, libxkbcommon-x11-0
 Homepage: https://github.com/Kishalay15/notes
 Description: Offline notes app that also works as a diary
  Notes stay in Documents/Notey on this computer.
