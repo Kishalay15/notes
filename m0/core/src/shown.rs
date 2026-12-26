@@ -27,6 +27,8 @@ pub struct Shown {
     pub runs: Vec<Run>,
     /// `map[i]` is the source byte just after the visible character ending at visible byte `i`.
     pub map: Vec<usize>,
+    /// Visible bytes that stand in for list, quote and checklist markers.
+    pub signs: Vec<Range<usize>>,
 }
 
 impl Shown {
@@ -72,9 +74,14 @@ pub fn show(block: &str, inner: bool) -> Shown {
         text: String::with_capacity(block.len()),
         runs: vec![],
         map: vec![0],
+        signs: vec![],
     };
     for line in lines(block, inner) {
         let ending = literal(line.eol, line.start + line.body.len(), &Styles::default());
+        let sign: usize = line.sign.iter().map(|a| a.c.len_utf8()).sum();
+        if sign > 0 {
+            out.signs.push(out.text.len()..out.text.len() + sign);
+        }
         for atom in line.sign.into_iter().chain(line.content).chain(ending) {
             out.text.push(atom.c);
             let before = *out.map.last().unwrap();
@@ -375,27 +382,7 @@ pub fn type_into(
         });
     }
 
-    // Repeated letters make the change ambiguous; it ends at the caret.
-    let mut tail = common(old.bytes().rev(), new[caret..].bytes().rev());
-    while !new.is_char_boundary(new.len() - tail) {
-        tail -= 1;
-    }
-    let mut from = common(
-        old[..old.len() - tail].bytes(),
-        new[..new.len() - tail].bytes(),
-    );
-    while !old.is_char_boundary(from) || !new.is_char_boundary(from) {
-        from -= 1;
-    }
-    // Autocorrect can replace a word far behind the caret.
-    let mut more = common(
-        old[from..old.len() - tail].bytes().rev(),
-        new[from..new.len() - tail].bytes().rev(),
-    );
-    while !new.is_char_boundary(new.len() - tail - more) {
-        more -= 1;
-    }
-    tail += more;
+    let (mut from, tail) = change(&old, new, caret);
     let typed = &new[from..new.len() - tail];
     let typed_at = from;
     let mut to = old.len() - tail;
@@ -429,11 +416,9 @@ pub fn type_into(
     before.retain(|l| l.at <= starts[first] + left);
     let mut after = letters(&foot.content, starts[last] + foot_sign);
     after.retain(|l| l.at > starts[last] + right);
-    let replaced = letters(&head.content, starts[first] + head_sign);
-    let replaced = replaced
-        .iter()
-        .find(|l| l.at > starts[first] + left && from < to);
-    let mut look = match (typing, replaced) {
+    let mut replaced = letters(&head.content, starts[first] + head_sign);
+    replaced.retain(|l| l.at > starts[first] + left && l.at <= to);
+    let mut look = match (typing, replaced.first()) {
         (Some(styles), _) => styles.clone(),
         (_, Some(letter)) => letter.styles.clone(),
         _ => look(
@@ -459,11 +444,11 @@ pub fn type_into(
     };
     let mut next = String::new();
     if let Some((spaces, item)) = list_marker(marker)
-        && matches!(typed, "\n" | "\r\n")
+        && typed.matches('\n').count() == 1
         && !head.code
         && left >= head_sign
     {
-        if head.content.is_empty() && from == to {
+        if head.content.is_empty() && from == to && typed.trim().is_empty() {
             let mut text = source.to_string();
             text.replace_range(line_start..block.start + head.start + head.body.len(), "");
             return Ok(Edited {
@@ -491,7 +476,10 @@ pub fn type_into(
     if left >= head_sign && !(left == 0 && keeps_foot) {
         drafts[0].prefix = head.prefix.into();
     }
+    // Corrected letters keep their look even when the next one is to differ.
+    let mut corrected = replaced.into_iter().filter(|_| typing.is_some());
     for (i, c) in typed.char_indices() {
+        let old = corrected.next().map(|l| l.styles);
         let at = typed_at + i + c.len_utf8();
         let draft = drafts.last_mut().unwrap();
         match c {
@@ -510,7 +498,7 @@ pub fn type_into(
             '\r' => (),
             _ => draft.content.push(Letter {
                 c,
-                styles: look.clone(),
+                styles: old.unwrap_or_else(|| look.clone()),
                 raw: "",
                 at,
             }),
@@ -585,6 +573,85 @@ pub fn type_into(
         renumber(&mut edited, line_start);
     }
     Ok(edited)
+}
+
+/// What the keyboard changed: how much is the same before it, and after it.
+fn change(old: &str, new: &str, caret: usize) -> (usize, usize) {
+    // Repeated letters make the change ambiguous; it ends at the caret.
+    let mut tail = common(old.bytes().rev(), new[caret..].bytes().rev());
+    while !new.is_char_boundary(new.len() - tail) {
+        tail -= 1;
+    }
+    let mut from = common(
+        old[..old.len() - tail].bytes(),
+        new[..new.len() - tail].bytes(),
+    );
+    while !old.is_char_boundary(from) || !new.is_char_boundary(from) {
+        from -= 1;
+    }
+    // Autocorrect can replace a word far behind the caret.
+    let (old_end, new_end) = (old.len() - tail, new.len() - tail);
+    let mut more = common(
+        old[from..old_end].bytes().rev(),
+        new[from..new_end].bytes().rev(),
+    );
+    while !new.is_char_boundary(new_end - more) {
+        more -= 1;
+    }
+    (from, tail + more)
+}
+
+/// `type_into` for a keyboard that does not know about the signs, which are drawn around its text.
+/// Text the app adds restarts Android keyboards, and they drop the next key.
+pub fn type_beside(
+    source: &str,
+    block: Range<usize>,
+    new: &str,
+    caret: usize,
+    typing: Option<&Styles>,
+) -> Result<Edited, String> {
+    let body = source.get(block.clone()).ok_or("invalid block")?;
+    if !new.is_char_boundary(caret) {
+        return Err("invalid caret".into());
+    }
+    let shown = show(
+        body,
+        block.start > 0 && !source[..block.start].ends_with('\n'),
+    );
+    let full = &shown.text;
+    let mut bare = String::with_capacity(full.len());
+    let mut signs = vec![];
+    let mut done = 0;
+    for sign in &shown.signs {
+        bare.push_str(&full[done..sign.start]);
+        signs.push((bare.len(), sign.clone()));
+        done = sign.end;
+    }
+    bare.push_str(&full[done..]);
+    let place = |at: usize| {
+        let before = signs.iter().take_while(|(start, _)| *start <= at);
+        at + before.map(|(_, sign)| sign.len()).sum::<usize>()
+    };
+    let (from, tail) = change(&bare, new, caret);
+    let to = bare.len() - tail;
+    let typed = &new[from..new.len() - tail];
+    if typed.is_empty()
+        && &bare[from..to] == "\n"
+        && let Some((_, sign)) = signs.iter().find(|(at, _)| *at == to)
+    {
+        // Backspace at the start of an item makes it normal text.
+        let new = [&full[..sign.start], &full[sign.end..]].concat();
+        return type_into(source, block, &new, sign.start, typing);
+    }
+    let changed = [&full[..place(from)], typed, &full[place(to)..]].concat();
+    let caret = if caret < from {
+        place(caret)
+    } else if caret <= from + typed.len() {
+        place(from) + caret - from
+    } else {
+        place(caret + bare.len() - new.len()) + changed.len() - full.len()
+    };
+    type_into(source, block, &changed, caret, typing)
 }
 
 fn letters<'a>(atoms: &[Atom], source: &'a str) -> Vec<Letter<'a>> {
@@ -1519,6 +1586,8 @@ mod tests {
             new.insert(caret, '\n');
             assert_eq!(edit(source, &new, caret + 1), expected, "{source:?}");
         }
+        // A fast key can arrive together with Enter.
+        assert_eq!(edit("- a", "• a\nb", 7), "- a\n- b");
         // A checklist item's own field does not hold its marker.
         let e = type_into("- [ ] ab\nc", 6..8, "a\nb", 2, None).unwrap();
         assert_eq!((e.text.as_str(), e.start), ("- [ ] a\n- [ ] b\nc", 14));
@@ -1627,6 +1696,10 @@ mod tests {
         assert_eq!(e.text, "a**x**b");
         let second = press("ab", Some(1..1), first.typing.as_ref(), Bold).unwrap();
         assert!(!second.typing.unwrap().bold);
+        // Autocorrect fixes the bold word along with the space typed after Bold was turned off.
+        let off = Styles::default();
+        let e = type_into("**teh**", 0..7, "the ", 4, Some(&off)).unwrap();
+        assert_eq!((e.text.as_str(), e.typing), ("**the** ", Some(off)));
         // Inside bold text the first press turns it off.
         assert!(
             !press("**ab**", Some(3..3), None, Bold)
@@ -1672,6 +1745,54 @@ mod tests {
             ("|[a](https://x.y) b|", Bold, "|**[a](https://x.y) b|**"),
         ] {
             assert_eq!(on(source, button), expected, "{source:?}");
+        }
+    }
+
+    #[test]
+    fn typing_beside_signs_loses_nothing() {
+        let bare = |source: &str| {
+            let s = show(source, false);
+            let mut text = s.text.clone();
+            for sign in s.signs.iter().rev() {
+                text.replace_range(sign.clone(), "");
+            }
+            text
+        };
+        let alphabet: Vec<char> = "abcd \n\né📝".chars().collect();
+        let mut seed = 5u32;
+        let mut random = |n: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            seed as usize % n
+        };
+        let mut source = String::new();
+        for i in 0..5_000 {
+            if i % 20 == 0 {
+                source = "- a **b**\n- c\n1. d\n2. d\n\n> a\n- [ ] b\n---\nb".into();
+            }
+            let old = bare(&source);
+            let at: Vec<usize> = (0..=old.len())
+                .filter(|i| old.is_char_boundary(*i))
+                .collect();
+            let from = random(at.len());
+            let to = (from + [0, 0, 1, 3][random(4)]).min(at.len() - 1);
+            let count = [0, 1, 1, 4][random(4)];
+            let typed: String = (0..count)
+                .map(|_| alphabet[random(alphabet.len())])
+                .collect();
+            let new = [&old[..at[from]], &typed, &old[at[to]..]].concat();
+            let caret = at[from] + typed.len();
+            let edited = type_beside(&source, 0..source.len(), &new, caret, None).unwrap();
+            let words = |s: &str| s.split_whitespace().collect::<String>();
+            let context = format!("{source:?} + {new:?} = {:?}", edited.text);
+            assert_eq!(words(&bare(&edited.text)), words(&new), "{context}");
+            assert!(edited.text.is_char_boundary(edited.start), "{context}");
+            // Whatever is typed inside a line stays exactly as the keyboard has it.
+            if !typed.contains('\n') && !typed.is_empty() && from == to && !source.contains("---") {
+                assert_eq!(bare(&edited.text), new, "{context}");
+            }
+            source = edited.text;
         }
     }
 }

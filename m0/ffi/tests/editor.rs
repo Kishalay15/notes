@@ -1,4 +1,7 @@
-use notey_ffi::{EditHistory, LocalDraft, editor_blocks, new_line, toggle_task};
+use notey_ffi::{
+    EditHistory, FormatButton, LocalDraft, TextSpan, active_format, editor_blocks, press_button,
+    show_text, toggle_task, type_text,
+};
 
 #[test]
 fn android_text_ranges_and_task_markers_round_trip_after_emoji() {
@@ -86,12 +89,83 @@ fn local_draft_delete_forever_and_empty_trash() {
 
 #[test]
 fn enter_continues_a_checklist_after_emoji() {
-    let enter = |s: &str, at| new_line(s.into(), at);
-    let next = enter("📝\n- [x] Tea", 12).unwrap();
+    let enter =
+        |s: &str, start, new: &str| type_text(s.into(), start, start + 3, new.into(), 4, None);
+    let next = enter("📝\n- [x] Tea", 9, "Tea\n").unwrap();
     assert_eq!(next.text, "📝\n- [x] Tea\n- [ ] ");
-    assert_eq!(next.cursor, 19);
-    assert_eq!(enter("- [ ] Tea\n- [ ] ", 16).unwrap().text, "- [ ] Tea\n");
-    assert!(enter("plain", 5).is_err());
+    assert_eq!((next.start, next.end), (19, 19));
     // An offset inside the emoji is refused.
-    assert!(enter("📝\n- [x] Tea", 1).is_err());
+    assert!(enter("📝\n- [x] Tea", 1, "Tea\n").is_err());
+}
+
+#[test]
+fn shown_text_round_trips_after_emoji() {
+    let source = "📝 **bö**";
+    let shown = show_text(source.into(), false);
+    assert_eq!(shown.text, "📝 bö");
+    assert!(shown.runs[1].styles.bold);
+    let shifts: Vec<_> = shown.shifts.iter().map(|s| (s.shown, s.source)).collect();
+    assert_eq!(shifts, [(0, 0), (4, 6)]);
+    let e = type_text(source.into(), 0, 9, "📝 bö x".into(), 7, None).unwrap();
+    assert_eq!((e.text.as_str(), e.start), ("📝 **bö x**", 9));
+    assert!(e.typing.unwrap().bold);
+}
+
+#[test]
+fn buttons_use_utf16_selections() {
+    let span = |start, end| Some(TextSpan { start, end });
+    let source = "📝 Tea\n- a";
+    let e = press_button(source.into(), span(3, 6), None, FormatButton::Bold).unwrap();
+    assert_eq!(e.text, "📝 **Tea**\n- a");
+    assert_eq!((e.start, e.end), (3, 8));
+    assert!(active_format(e.text, span(5, 8), None).styles.bold);
+    let active = active_format(source.into(), span(10, 10), None);
+    assert!(active.line == Some(FormatButton::Bullets) && !active.can_move_in);
+    let link = FormatButton::Link {
+        url: "example.com".into(),
+    };
+    let e = press_button(source.into(), None, None, link).unwrap();
+    assert!(
+        e.text
+            .ends_with("- a[https://example.com](https://example.com)"),
+        "{}",
+        e.text
+    );
+    assert!(press_button(source.into(), span(1, 1), None, FormatButton::Bold).is_err());
+}
+
+#[test]
+fn signs_are_drawn_but_not_typed() {
+    let source = "- a **b**\n1. c\n---\nd";
+    let shown = show_text(source.into(), false);
+    assert_eq!(shown.text, "a b\nc\n\nd");
+    let drawn: String = shown.runs.iter().map(|r| r.text.as_str()).collect();
+    assert_eq!(drawn, format!("• a b\n1. c\n{}\nd", "─".repeat(24)));
+    let signs: Vec<_> = shown.signs.iter().map(|s| (s.at, s.length)).collect();
+    assert_eq!(signs, [(0, 2), (4, 3), (6, 24)]);
+    let shifts: Vec<_> = shown.shifts.iter().map(|s| (s.shown, s.source)).collect();
+    assert_eq!(
+        shifts,
+        [(0, 0), (0, 2), (3, 7), (4, 10), (4, 13), (6, 15), (6, 18)]
+    );
+
+    let edit = |source: &str, new: &str, caret| {
+        let end = source.encode_utf16().count() as u32;
+        let e = type_text(source.into(), 0, end, new.into(), caret, None).unwrap();
+        (e.text, e.start)
+    };
+    // Enter leaves exactly what the keyboard typed.
+    let (text, at) = edit("- gas", "gas\n", 4);
+    assert_eq!((text.as_str(), at), ("- gas\n- ", 8));
+    assert_eq!(show_text(text, false).text, "gas\n");
+    let (text, at) = edit("- gas\n- ", "gas\ns", 5);
+    assert_eq!((text.as_str(), at), ("- gas\n- s", 9));
+    // Backspace takes the sign first, then the line break.
+    assert_eq!(edit("- a\n- b", "ab", 1), ("- a\nb".into(), 4));
+    assert_eq!(edit("- a\nb", "ab", 1), ("- ab".into(), 3));
+    assert_eq!(edit("a\n---\nb", "a\nb", 2).0, "a\nb");
+    assert_eq!(
+        edit("- 📝 a\n- teh", "📝 a\nthe ", 9),
+        ("- 📝 a\n- the ".into(), 13)
+    );
 }

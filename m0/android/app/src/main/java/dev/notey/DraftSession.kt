@@ -7,6 +7,10 @@ import kotlinx.coroutines.*
 import uniffi.notey_ffi.LocalDraft
 import uniffi.notey_ffi.EditHistory
 import uniffi.notey_ffi.NoteEntry
+import uniffi.notey_ffi.TextStyles
+import uniffi.notey_ffi.TextSpan
+import uniffi.notey_ffi.FormatButton
+import uniffi.notey_ffi.pressButton
 
 // One writer for the application lifetime, including Activity recreation.
 object DraftSession {
@@ -37,9 +41,12 @@ object DraftSession {
     // The cursor in the whole body. Null leaves focus alone.
     var caret by mutableStateOf<TextRange?>(null)
         private set
+    // How the next typed text looks. Null continues the text before it.
+    var typing by mutableStateOf<TextStyles?>(null)
+        private set
 
     private fun resetHistory() {
-        caret = null
+        move(null)
         if (::history.isInitialized) history.close()
         history = EditHistory(title, body)
         history.setCache(cachePath)
@@ -50,7 +57,7 @@ object DraftSession {
     fun step(redo: Boolean) {
         if (!ready || notes != null) return
         val revision = history.step(redo)
-        caret = if (revision.text == body) null else TextRange(changedEnd(body, revision.text))
+        move(if (revision.text == body) null else TextRange(changedEnd(body, revision.text)))
         title = revision.title
         body = revision.text
         warning = ""
@@ -233,7 +240,7 @@ object DraftSession {
             return
         }
         warning = ""
-        caret = null
+        move(null)
         title = text
         changed()
     }
@@ -250,9 +257,29 @@ object DraftSession {
         }
     }
 
-    fun move(to: TextRange?) { caret = to }
+    fun move(to: TextRange?) {
+        // Keyboards repeat the cursor they already have.
+        if (to == caret) return
+        caret = to
+        typing = null
+    }
 
-    fun edit(noteId: String, text: String, at: TextRange? = null) {
+    val selection get() = caret?.let { TextSpan(it.min.toUInt(), it.max.toUInt()) }
+
+    /** False when the button does not apply here. */
+    fun press(button: FormatButton): Boolean {
+        if (!ready) return false
+        val edited = runCatching { pressButton(body, selection, typing, button) }.getOrNull() ?: return false
+        val at = TextRange(edited.start.toInt(), edited.end.toInt())
+        if (edited.text != body) edit(id, edited.text, at, edited.typing)
+        else {
+            caret = at
+            typing = edited.typing
+        }
+        return true
+    }
+
+    fun edit(noteId: String, text: String, at: TextRange? = null, look: TextStyles? = null) {
         if (noteId != id) return
         if (!ready) return
         val size = text.codePointCount(0, text.length)
@@ -263,6 +290,7 @@ object DraftSession {
         }
         if (size > 2_000_000 || text == body) return
         caret = at
+        typing = look
         body = text
         changed()
     }

@@ -43,6 +43,23 @@ def touch(label):
     print("Checking",label,flush=True)
     tap(find(label))
 
+def press(label):
+    # A heading's text field shares its button's name.
+    print("Checking",label,flush=True)
+    tap(next(i for i in nodes() if i.get("content-desc")==label and i.get("class")!="android.widget.EditText"))
+    if "mInputShown=true" not in shell("dumpsys input_method | grep mInputShown"):
+        raise RuntimeError(label+" closed the keyboard")
+
+def menu(label):
+    # The menu leaves the focus in the note, so the usual dump misses it.
+    press("More")
+    time.sleep(1)
+    xml = shell('f=$(mktemp /data/local/tmp/notey.XXXXXX) || exit 1; uiautomator dump --windows "$f" > /dev/null; cat "$f"; rm -f "$f"')
+    tap(next(n for n in ET.fromstring(xml[xml.index("<"):xml.rindex(">")+1]).iter("node") if n.get("text")==label))
+
+def is_on(label):
+    return next(i for i in nodes() if i.get("content-desc")==label and i.get("checkable")=="true").get("checked")=="true"
+
 def keys(value):
     # Android drops keys that wait over 10 seconds, which one long burst can reach on a slow device.
     for part in re.findall(r"(?:%s|.){1,8}",value):
@@ -113,7 +130,42 @@ find("Meeting")
 touch("Undo")
 touch("Redo")
 find("Meeting")
-touch("Checklist")
+print("Checking buttons",flush=True)
+touch("Note body")
+time.sleep(1)
+shell("input keyevent KEYCODE_MOVE_END; input keyevent ENTER")
+keys("milk")
+press("Bullets")
+find("Meeting\n\u2022 milk")
+assert is_on("Bullets")
+press("Bullets")
+find("Meeting\nmilk")
+press("Bold")
+assert is_on("Bold")
+keys("bb")
+press("Bold")
+keys("%sc")
+find("Meeting\nmilkbb c")
+menu("Dividing line")
+time.sleep(1)
+keys("end")
+find("Meeting\nmilkbb c\n\n"+"\u2500"*24+"\nend")
+vault=f"run-as {pkg} sh -c "
+time.sleep(2)
+name=shell(vault+f"'grep -l {token} files/vault/meta/*.json'").split()
+saved=shell(vault+f"'cat files/vault/notes/{Path(name[0]).stem}.md'")
+assert saved.strip()=="Meeting\nmilk**bb** c\n\n---\nend",saved
+menu("Link")
+find("Web address")
+tap(next(i for i in nodes() if i.get("class")=="android.widget.EditText"))
+keys("example.com")
+tap(find("Save link"))
+find("Meeting\nmilkbb c\n\n"+"\u2500"*24+"\nendhttps://example.com")
+# One Undo takes back one button.
+touch("Undo")
+find("Meeting\nmilkbb c\n\n"+"\u2500"*24+"\nend")
+shell("input keyevent ENTER")
+press("Checklist")
 type_text("Tea")
 shell("input keyevent ENTER")
 type_text("Milk")
@@ -133,27 +185,30 @@ for _ in range(2):
     time.sleep(1)
 shell("input keyevent ENTER; ".join(
     f"input text '{line}'; " for line in ["#%sHeading","after","-%saa","bb"]))
-find("# Heading\nafter\n- aa\n- bb")
+# Symbols never show, not even while typing. Two quick Enters may leave an empty item.
+find("Heading\nafter\n\u2022 aa\n\u2022 bb")
 print("Checking rotation",flush=True)
 rotated(lambda: type_text("b"))
-find("after\n- aa\n- bbb")
+find("after\n\u2022 aa\n\u2022 bbb")
 print("Checking formatting",flush=True)
-shell("input keyevent ENTER; input keyevent ENTER")
-keys("see%s[docs](https://example.com)")
-find("after\n- aa\n- bbb\nsee [docs](https://example.com)")
-# Leaving the text shows its formatting.
+shell("input keyevent ENTER")
+time.sleep(1)
+shell("input keyevent ENTER")
+# Typed symbols are plain text.
+keys("2*3*4%s_x_")
+find("after\n\u2022 aa\n\u2022 bbb\n2*3*4 _x_")
 touch("Heading")
-find("after\n\u2022 aa\n\u2022 bbb\nsee docs")
+find("after\n\u2022 aa\n\u2022 bbb\n2*3*4 _x_")
 print("Checking emoji and leaving while saving",flush=True)
 time.sleep(1)
 shell(f"am force-stop {pkg}")
 # adb cannot type emoji, so this adds one to the test's own note.
-vault=f"run-as {pkg} sh -c "
 name=shell(vault+f"'grep -l {token} files/vault/meta/*.json'").split()
 assert len(name)==1,name
 note="files/vault/notes/"+Path(name[0]).stem+".md"
 shell(vault+f"'printf \"\\n- [ ] \\360\\237\\232\\200 go\" >> {note}'")
 relaunch()
+scroll_down()
 scroll_down()
 # The checkbox shares this name, so pick the text field.
 find("\U0001f680 go")
@@ -241,8 +296,32 @@ for x in (.15,.25,.35):
 time.sleep(1)
 if not any(i.get("text") and i.get("focused")=="true" for i in nodes()):
     raise RuntimeError("The screen keyboard typed nothing")
+# On short screens the title has scrolled away.
+shell(f"input swipe {width//2} {height*22//100} {width//2} {height*34//100} 300")
 touch("Note title")
 time.sleep(1)
 type_text("Later title")
 find("Later title")
+print("Checking the screen keyboard inside bold text",flush=True)
+time.sleep(1)
+shell(f"am force-stop {pkg}")
+# Earlier runs leave notes with this title too.
+name=shell(vault+"'ls -t $(grep -l Later.title files/vault/meta/*.json)'").split()
+note="files/vault/notes/"+Path(name[0]).stem+".md"
+shell(vault+f"'printf \"so **bold**\" > {note}'")
+relaunch()
+find("so bold")
+touch("Note body")
+time.sleep(1)
+shell("input keyevent KEYCODE_MOVE_END")
+def screen_keys():
+    for x in (.15,.25,.35):
+        focus()
+        shell(f"input tap {int(width*x)} {int(height*.785)}")
+        time.sleep(.3)
+    time.sleep(2)
+screen_keys()
+shown=next(i.get("text") for i in nodes() if i.get("focused")=="true" and i.get("text"))
+saved=shell(vault+f"'cat {note}'")
+assert len(shown)>7 and shown.startswith("so bold") and saved.strip()=="so **"+shown[3:]+"**",(shown,saved)
 print("PASS",flush=True)

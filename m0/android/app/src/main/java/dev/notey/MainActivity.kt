@@ -1,7 +1,10 @@
 package dev.notey
-import uniffi.notey_ffi.displayRuns
+import uniffi.notey_ffi.FormatButton
+import uniffi.notey_ffi.ShownText
+import uniffi.notey_ffi.activeFormat
+import uniffi.notey_ffi.showText
 import uniffi.notey_ffi.editorBlocks
-import uniffi.notey_ffi.newLine
+import uniffi.notey_ffi.typeText
 import uniffi.notey_ffi.toggleTask
 import kotlinx.coroutines.flow.first
 import androidx.activity.compose.BackHandler
@@ -15,6 +18,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.text.style.TextOverflow
 import android.os.Bundle
+import android.os.SystemClock
 import kotlinx.coroutines.launch
 import android.provider.OpenableColumns
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -34,12 +38,17 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.foundation.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.*
 import androidx.compose.ui.text.font.*
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.OffsetMapping
 import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.input.TransformedText
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.PopupProperties
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.focus.*
 import java.time.*
@@ -76,6 +85,7 @@ private val frame = RoundedCornerShape(4.dp)
 private val reading @Composable get() = TextStyle(color=ink,fontFamily=mono,fontSize=17.sp,lineHeight=28.sp)
 private val titleStyle @Composable get() = TextStyle(color=accent,fontFamily=pixel,fontWeight=FontWeight.SemiBold,
     fontSize=26.sp,lineHeight=34.sp)
+private val headingStyle @Composable get() = titleStyle.copy(fontSize=20.sp,lineHeight=28.sp)
 private val label @Composable get() = titleStyle.copy(color=ink,fontSize=16.sp,lineHeight=20.sp)
 private val caption @Composable get() = reading.copy(fontSize=14.sp,lineHeight=20.sp,color=muted)
 private val session get() = DraftSession
@@ -291,26 +301,26 @@ private fun DiaryDate(id:String) {
     if(picking) DayPicker(session.date,"Set date",{ picking=false }) { session.changeDate(id,it) }
 }
 
-/** How a block looks while it isn't being edited. Null when it looks the same as its Markdown. */
+/** Shown text with its styles. Links only open when [open] is set. */
 @Composable
-private fun formatted(text:String,done:Boolean):AnnotatedString? {
-    val runs=remember(text,done) { displayRuns(text,done) }
-    if(runs.isEmpty()) return null
-    val link=TextLinkStyles(SpanStyle(color=green,textDecoration=TextDecoration.Underline))
+private fun styled(shown:ShownText,open:Boolean):AnnotatedString {
+    val link=SpanStyle(color=green,textDecoration=TextDecoration.Underline)
+    val heading=headingStyle.toSpanStyle().copy(color=green)
     val code=strip
-    return buildAnnotatedString {
-        for(run in runs) {
+    return remember(shown,open,link,heading,code) { buildAnnotatedString {
+        for(run in shown.runs) withStyle(if(run.heading) heading else SpanStyle()) {
+            val look=run.styles
             val style=SpanStyle(
-                fontWeight=if(run.bold) FontWeight.Bold else null,
-                fontStyle=if(run.italic) FontStyle.Italic else null,
-                textDecoration=if(run.strike) TextDecoration.LineThrough else null,
-                background=if(run.code) code else Color.Unspecified)
-            val url=run.link
-            withStyle(style) {
-                if(url==null) append(run.text) else withLink(LinkAnnotation.Url(url,link)) { append(run.text) }
-            }
+                fontWeight=if(look.bold) FontWeight.Bold else null,
+                fontStyle=if(look.italic) FontStyle.Italic else null,
+                textDecoration=if(look.strike) TextDecoration.LineThrough else null,
+                background=if(look.code) code else Color.Unspecified)
+            val url=look.link
+            if(url==null) withStyle(style) { append(run.text) }
+            else if(open) withLink(LinkAnnotation.Url(url,TextLinkStyles(link.merge(style)))) { append(run.text) }
+            else withStyle(link.merge(style)) { append(run.text) }
         }
-    }
+    } }
 }
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -326,7 +336,7 @@ private fun ColumnScope.Writing(id:String,compact:Boolean) {
     LaunchedEffect(body) {
         kotlinx.coroutines.delay(120)
         count=kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
-            split.sumOf { words.findAll(body.substring(it.start,it.end)).count() }
+            words.findAll(showText(body,false).text).count()
         }
     }
     // One identity per field, so the keyboard's field can become the next item and keep its connection.
@@ -357,58 +367,61 @@ private fun ColumnScope.Writing(id:String,compact:Boolean) {
             blocks.forEachIndexed { index, block -> key(fields[index]) {
                 val requester=remember { FocusRequester() }
                 val view=remember { BringIntoViewRequester() }
-                val content=body.substring(block.start,block.end)
+                val source=body.substring(block.start,block.end)
+                val inner=block.start>0 && body[block.start-1]!='\n'
+                val shown=remember(source,inner) { showText(source,inner) }
+                val content=shown.text
+                fun visible(at:Int)=shown.visible((at-block.start).coerceIn(0,source.length))
+                fun place(range:TextRange)=TextRange(block.start+shown.source(range.start),block.start+shown.source(range.end))
                 var field by remember { mutableStateOf(TextFieldValue(content)) }
-                val at=if(index!=caretBlock || caret==null) null else
-                    TextRange((caret.start-block.start).coerceIn(0,content.length),(caret.end-block.start).coerceIn(0,content.length))
+                val at=if(index!=caretBlock || caret==null) null else TextRange(visible(caret.start),visible(caret.end))
                 // An unchanged field keeps the keyboard's unfinished word.
-                val shown=if(field.text==content && (at==null || field.selection==at)) field else TextFieldValue(content,at ?: field.selection.coerceIn(0,content.length))
+                val value=if(field.text==content && (at==null || field.selection==at)) field else TextFieldValue(content,at ?: field.selection.coerceIn(0,content.length))
                 var editing by remember { mutableStateOf(false) }
-                val formatted=if(editing) null else formatted(content,block.done)
-                val style=if(block.heading) titleStyle.copy(color=green,fontSize=20.sp,lineHeight=28.sp) else if(block.done)
+                val look=styled(shown,false)
+                // Links open from a copy laid over the field until it is edited.
+                val links=if(editing || shown.runs.none { it.styles.link!=null }) null else styled(shown,true)
+                val style=if(block.heading) headingStyle.copy(color=green) else if(block.done)
                     reading.copy(color=muted,textDecoration=TextDecoration.LineThrough) else reading
                 Row(verticalAlignment=Alignment.CenterVertically) {
                     if(block.marker>=0) Checkbox(block.done,{
                         if(session.body==body) toggleTask(body,block.marker)?.let { session.edit(id,it) }
                     },Modifier.semantics { contentDescription=content.ifBlank{"Checklist item"} },enabled=session.ready,
                         colors=CheckboxDefaults.colors(checkedColor=palette.outline,uncheckedColor=palette.outline,checkmarkColor=paper))
-                    BasicTextField(shown,{ next ->
+                    BasicTextField(value,{ next ->
                             field=next
                             if(next.text!=content) {
-                                val enter=enterAt(content,next.text,next.selection.end)
-                                // Fails outside a list, where Enter is an ordinary line break.
-                                // shortcut: two Enters within one frame stay plain line breaks, use TextFieldState if people hit it.
-                                val item=if(enter==null) null else runCatching {
-                                    newLine(body.replaceRange(block.start,block.end,next.text.removeRange(enter,enter+1)),(block.start+enter).toUInt())
-                                }.getOrNull()
-                                val text=item?.text ?: body.replaceRange(block.start,block.end,next.text)
+                                // Only an offset inside an emoji fails, and then the field goes back to the note.
+                                val edit=runCatching {
+                                    typeText(body,block.start.toUInt(),block.end.toUInt(),next.text,next.selection.end.toUInt(),session.typing)
+                                }.getOrNull() ?: return@BasicTextField
+                                val text=edit.text
                                 held=if(block.marker>=0) null else Held(text,block.start,block.end+text.length-body.length)
                                 // Two blocks where there was one: Enter added an item below this one.
                                 // Keyboards can report the same Enter twice before a redraw.
-                                if(text!=session.body && block.marker>=0 && item!=null && item.text.length>body.length)
+                                if(text!=session.body && block.marker>=0 && '\n' in next.text && text.length>body.length)
                                     fields.add(index,fields.max()+1)
-                                session.edit(id,text,if(!editing) null else if(item!=null) TextRange(item.cursor.toInt())
-                                    else TextRange(block.start+next.selection.start,block.start+next.selection.end))
+                                session.edit(id,text,if(!editing) null else TextRange(edit.start.toInt(),edit.end.toInt()),edit.typing)
                             // Keyboards send a last update after the field is left.
-                            } else if(editing && session.body==body)
-                                session.move(TextRange(block.start+next.selection.start,block.start+next.selection.end))
+                            } else if(editing && session.body==body) session.move(place(next.selection))
                         },
                         Modifier.weight(1f).bringIntoViewRequester(view).focusRequester(requester).onFocusChanged {
                             if(editing && !it.isFocused) held=null
                             // Blocks may split as focus arrives, so record which text was meant.
                             if(!editing && it.isFocused && at==null)
-                                session.move(TextRange(block.start+shown.selection.start,block.start+shown.selection.end))
+                                session.move(place(value.selection))
                             editing=it.isFocused
                         }
                             .heightIn(min=if(blocks.size==1 && block.marker<0 && !block.heading) 160.dp else 32.dp)
                             .semantics { contentDescription=if(block.heading) "Heading" else if(block.marker>=0) "Checklist item" else "Note body" },
                         cursorBrush=SolidColor(accent),enabled=session.ready,
-                        textStyle=style) { input ->
+                        textStyle=style,visualTransformation={ typed ->
+                            TransformedText(if(typed.text==content) look else typed,if(typed.text==content) Drawn(shown.signs) else OffsetMapping.Identity)
+                        }) { input ->
                         // The field stays underneath, so a tap on the text starts editing there.
                         Box {
-                            Box(if(formatted==null) Modifier else Modifier.matchParentSize().alpha(0f)) { input() }
-                            if(formatted!=null) Text(formatted,style=style,
-                                modifier=if(formatted.hasLinkAnnotations(0,formatted.length)) Modifier else Modifier.clearAndSetSemantics {})
+                            Box(if(links==null) Modifier else Modifier.matchParentSize().alpha(0f)) { input() }
+                            if(links!=null) Text(links,style=style)
                         }
                     }
                 }
@@ -423,17 +436,88 @@ private fun ColumnScope.Writing(id:String,compact:Boolean) {
         }
     }
     HorizontalDivider(thickness=2.dp,color=line)
-    Row(Modifier.fillMaxWidth().background(paper).padding(horizontal=16.dp,vertical=8.dp),
-        horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+    val undo=@Composable {
         Action("Undo",R.drawable.icon_undo,enabled=session.canUndo) {session.step(false)}
         Action("Redo",R.drawable.icon_redo,enabled=session.canRedo) {session.step(true)}
-        Spacer(Modifier.weight(1f))
-        Action("Checklist",R.drawable.icon_checklist,fill=palette.secondaryContainer,tint=palette.onSecondaryContainer) {
-            val prefix=if(body.isEmpty() || body.endsWith('\n')) body else body+"\n"
-            session.edit(id,prefix+"- [ ] ",TextRange(prefix.length+6))
-        }
+    }
+    val row=Modifier.fillMaxWidth().background(paper)
+    if(compact) Row(row.horizontalScroll(rememberScrollState()).padding(horizontal=16.dp,vertical=4.dp),Arrangement.spacedBy(4.dp)) {
+        FormatKeys(Modifier.width(48.dp))
+        undo()
+    } else Column(row.padding(horizontal=8.dp,vertical=8.dp),Arrangement.spacedBy(8.dp)) {
+        Row(horizontalArrangement=Arrangement.spacedBy(2.dp)) { FormatKeys(Modifier.weight(1f)) }
+        Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) { undo() }
     }
 }
+
+@Composable
+private fun FormatKey(name:String,icon:Int,on:Boolean,modifier:Modifier,press:()->Unit) {
+    Surface(checked=on,onCheckedChange={ press() },modifier=modifier.height(48.dp).semantics { contentDescription=name },enabled=session.ready,shape=frame,
+        color=if(on) palette.secondaryContainer else strip,contentColor=if(on) palette.onSecondaryContainer else ink,
+        border=BorderStroke(2.dp,if(on) accent else line)) {
+        Box(contentAlignment=Alignment.Center) { Icon(painterResource(icon),null,Modifier.size(24.dp)) }
+    }
+}
+
+@Composable
+private fun FormatKeys(modifier:Modifier) {
+    val body=session.body
+    val caret=session.caret
+    val typing=session.typing
+    val active=remember(body,caret,typing) { activeFormat(body,session.selection,typing) }
+    var more by remember { mutableStateOf(false) }
+    var closed by remember { mutableLongStateOf(0) }
+    var linking by remember { mutableStateOf(false) }
+    for((button,name,icon) in listOf(
+        Triple(FormatButton.Heading,"Heading",R.drawable.icon_heading),
+        Triple(FormatButton.Bullets,"Bullets",R.drawable.icon_bullets),
+        Triple(FormatButton.Numbers,"Numbers",R.drawable.icon_numbers),
+        Triple(FormatButton.Checklist,"Checklist",R.drawable.icon_checklist),
+    )) FormatKey(name,icon,active.line==button,modifier) { session.press(button) }
+    FormatKey("Bold",R.drawable.icon_bold,active.styles.bold,modifier) { session.press(FormatButton.Bold) }
+    FormatKey("Italic",R.drawable.icon_italic,active.styles.italic,modifier) { session.press(FormatButton.Italic) }
+    Box(modifier) {
+        FormatKey("More",R.drawable.icon_more,more,Modifier.fillMaxWidth()) {
+            // The same tap has just closed the menu as a tap outside it.
+            more=!more && SystemClock.uptimeMillis()-closed>500
+        }
+        BackHandler(more) { more=false }
+        // Taking the focus would close the keyboard.
+        DropdownMenu(more,{ more=false; closed=SystemClock.uptimeMillis() },properties=PopupProperties(focusable=false),
+            shape=frame,containerColor=strip,border=BorderStroke(2.dp,line)) {
+            @Composable
+            fun item(name:String,on:Boolean=false,enabled:Boolean=true,action:()->Unit) = DropdownMenuItem(
+                { Text(name,style=label,color=LocalContentColor.current) },{ more=false; action() },enabled=enabled,
+                modifier=Modifier.semantics { if(on) stateDescription="On" },
+                trailingIcon=if(on) {{ Icon(painterResource(R.drawable.icon_saved),null,Modifier.size(20.dp),green) }} else null)
+            item("Quote",active.line==FormatButton.Quote) { session.press(FormatButton.Quote) }
+            item("Crossed out",active.styles.strike) { session.press(FormatButton.Strike) }
+            item("Link",active.styles.link!=null) { linking=true }
+            item("Dividing line") { session.press(FormatButton.Divider) }
+            item("Move in",enabled=active.canMoveIn) { session.press(FormatButton.MoveIn) }
+            item("Move out",enabled=active.canMoveOut) { session.press(FormatButton.MoveOut) }
+        }
+    }
+    if(linking) LinkDialog(active.styles.link) { linking=false }
+}
+
+@Composable
+private fun LinkDialog(link:String?,close:()->Unit) {
+    var address by remember { mutableStateOf(link.orEmpty()) }
+    var wrong by remember { mutableStateOf(false) }
+    AlertDialog(close,shape=frame,title={ Text("Link") },
+        text={
+            OutlinedTextField(address,{ address=it; wrong=false },label={ Text("Web address") },singleLine=true,isError=wrong,
+                keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Uri),
+                supportingText=if(wrong) {{ Text("Use an address like example.com") }} else null)
+        },
+        dismissButton={
+            if(link!=null) TextButton({ session.press(FormatButton.Unlink); close() }) { Text("Remove link") }
+            TextButton(close) { Text("Cancel") }
+        },
+        confirmButton={ TextButton({ if(session.press(FormatButton.Link(address))) close() else wrong=true }) { Text("Save link") } })
+}
+
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)

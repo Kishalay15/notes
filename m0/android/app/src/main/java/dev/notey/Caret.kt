@@ -1,6 +1,9 @@
 package dev.notey
 
 import uniffi.notey_ffi.EditorBlock
+import uniffi.notey_ffi.ShownText
+import uniffi.notey_ffi.Sign
+import androidx.compose.ui.text.input.OffsetMapping
 
 /** Where the changed part of [new] ends, never inside an emoji. */
 internal fun changedEnd(old:String, new:String):Int {
@@ -9,9 +12,35 @@ internal fun changedEnd(old:String, new:String):Int {
     return new.length - suffix
 }
 
-/** Position of a line break just typed before [caret], or null. */
-internal fun enterAt(old:String, new:String, caret:Int):Int? =
-    (caret-1).takeIf { new.getOrNull(it)=='\n' && new.count { c -> c=='\n' }==old.count { c -> c=='\n' }+1 }
+/** The source position of a position in the typed text. */
+internal fun ShownText.source(at:Int):Int {
+    val from=shifts.last { it.shown.toInt()<=at }
+    return from.source.toInt()+at-from.shown.toInt()
+}
+
+/** The typed position of a source position. Inside hidden symbols, the one before them. */
+internal fun ShownText.visible(at:Int):Int {
+    val index=shifts.indexOfLast { it.source.toInt()<=at }
+    val from=shifts[index].shown.toInt()
+    val next=shifts.getOrNull(index+1)?.shown?.toInt() ?: (text.length+1)
+    return minOf(from+at-shifts[index].source.toInt(),maxOf(from,next-1))
+}
+
+/** Bullets and numbers are drawn around the typed text: text added after Enter would restart the keyboard. */
+internal class Drawn(private val signs:List<Sign>):OffsetMapping {
+    override fun originalToTransformed(offset:Int)=
+        offset+signs.takeWhile { it.at.toInt()<=offset }.sumOf { it.length.toInt() }
+    override fun transformedToOriginal(offset:Int):Int {
+        var added=0
+        for(sign in signs) {
+            val start=sign.at.toInt()+added
+            if(offset<start) break
+            if(offset<start+sign.length.toInt()) return sign.at.toInt()
+            added+=sign.length.toInt()
+        }
+        return offset-added
+    }
+}
 
 /** The text being typed in, valid only for this exact [body]. */
 internal class Held(val body:String, val start:Int, val end:Int)
