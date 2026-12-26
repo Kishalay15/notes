@@ -412,7 +412,7 @@ private fun ColumnScope.Writing(id:String,compact:Boolean) {
                                 session.move(place(value.selection))
                             editing=it.isFocused
                         }
-                            .heightIn(min=if(blocks.size==1 && block.marker<0 && !block.heading) 160.dp else 32.dp)
+                            .heightIn(min=if(!compact && blocks.size==1 && block.marker<0 && !block.heading) 160.dp else 32.dp)
                             .semantics { contentDescription=if(block.heading) "Heading" else if(block.marker>=0) "Checklist item" else "Note body" },
                         cursorBrush=SolidColor(accent),enabled=session.ready,
                         textStyle=style,visualTransformation={ typed ->
