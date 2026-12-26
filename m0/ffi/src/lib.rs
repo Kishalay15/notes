@@ -505,3 +505,48 @@ fn android_ranges() {
     assert_eq!(b[1].end - b[1].start, 4);
     assert_eq!(b[0].marker, -1);
 }
+
+#[derive(uniffi::Record)]
+pub struct Update {
+    pub version: String,
+    pub url: String,
+    pub size: u64,
+    pub sha256: String,
+}
+
+#[uniffi::export]
+pub fn find_update(releases: String, current: String, ending: String) -> Option<Update> {
+    let found = notey_core::update::find(&releases, &current, &ending)?;
+    Some(Update {
+        version: found.version,
+        url: found.url,
+        size: found.size,
+        sha256: found.sha256,
+    })
+}
+
+/// What is wrong with a download, or nothing.
+#[uniffi::export]
+pub fn update_problem(file: String, update: Update) -> Option<String> {
+    let update = notey_core::update::Update {
+        version: update.version,
+        url: update.url,
+        size: update.size,
+        sha256: update.sha256,
+    };
+    notey_core::update::verify(file.as_ref(), &update).err()
+}
+
+#[uniffi::export]
+pub fn should_ask_update(later: String, version: String, now: u64) -> bool {
+    notey_core::update::should_ask(later.as_ref(), &version, now)
+}
+
+#[uniffi::export]
+pub fn ask_update_later(later: String, version: String, now: u64) -> Result<(), StorageError> {
+    Ok(notey_core::update::ask_later(
+        later.as_ref(),
+        &version,
+        now,
+    )?)
+}
