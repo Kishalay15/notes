@@ -21,7 +21,12 @@ def focus():
 def nodes():
     time.sleep(0.65)
     focus()
-    xml = shell('f=$(mktemp /data/local/tmp/notey.XXXXXX) || exit 1; uiautomator dump "$f" > /dev/null; cat "$f"; rm -f "$f"')
+    # While a window opens there is briefly nothing to read.
+    for _ in range(4):
+        xml = shell('f=$(mktemp /data/local/tmp/notey.XXXXXX) || exit 1; uiautomator dump "$f" > /dev/null; cat "$f"; rm -f "$f"')
+        if "</hierarchy>" in xml:
+            break
+        time.sleep(0.5)
     tree = ET.fromstring(xml[:xml.index("</hierarchy>")+12])
     nodes = [n for n in tree.iter("node") if n.get("package") == pkg]
     return nodes
