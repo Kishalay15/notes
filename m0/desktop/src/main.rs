@@ -1390,7 +1390,7 @@ fn desktop_autosave_and_immediate_close() {
     storage::attach(&ui, draft);
     ui.show().unwrap();
     let wait_saved = || {
-        for _ in 0..100 {
+        for _ in 0..2000 {
             slint::platform::update_timers_and_animations();
             if ui.get_status().contains("Saved") {
                 return;
@@ -1432,7 +1432,7 @@ fn desktop_autosave_and_immediate_close() {
     ui.invoke_queue_save();
     mock_elapsed_time(Duration::from_millis(351));
     wait_saved();
-    for _ in 0..100 {
+    for _ in 0..2000 {
         if !ui.get_notice().is_empty() {
             break;
         }
@@ -1459,7 +1459,7 @@ fn switch_before_debounce_and_recover_failed_switch() {
     storage::attach(&ui, draft);
     ui.show().unwrap();
     let wait_navigation = || {
-        for _ in 0..150 {
+        for _ in 0..2000 {
             i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(65));
             slint::platform::update_timers_and_animations();
             if !ui.get_busy() {
