@@ -14,12 +14,16 @@ pub struct Update {
 }
 
 /// The newest release above `current` with a file for this system. `releases` is GitHub's JSON list.
+/// Betas are only offered to people already using one.
 pub fn find(releases: &str, current: &str, ending: &str) -> Option<Update> {
     let releases: Vec<serde_json::Value> = serde_json::from_str(releases).ok()?;
     let current = order(current)?;
     let usable = releases.iter().filter_map(|release| {
         let version = release["tag_name"].as_str()?.strip_prefix('v')?;
         let order = order(version).filter(|o| *o > current && release["draft"] == false)?;
+        if current[3] == u32::MAX && order[3] != u32::MAX {
+            return None;
+        }
         let mut files = release["assets"].as_array()?.iter();
         let file = files.find(|f| f["name"].as_str().is_some_and(|n| n.ends_with(ending)))?;
         let sha256 = file["digest"].as_str()?.strip_prefix("sha256:")?;
@@ -106,6 +110,12 @@ mod tests {
             "0.1.0"
         );
         assert_eq!(found(&[release("0.10.0")], "0.9.1").unwrap(), "0.10.0");
+
+        // Betas are only for people already using one.
+        let mixed = ["0.2.0-beta.1", "0.1.1"].map(release);
+        assert_eq!(found(&mixed, "0.1.0").unwrap(), "0.1.1");
+        assert_eq!(found(&mixed[..1], "0.1.0"), None);
+        assert_eq!(found(&mixed, "0.1.0-beta.5").unwrap(), "0.2.0-beta.1");
 
         let json = serde_json::to_string(&list).unwrap();
         assert_eq!(find(&json, "0.1.0-beta.4", "-windows-x64.exe"), None);
