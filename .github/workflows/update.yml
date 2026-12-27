@@ -1,0 +1,80 @@
+name: Try a real update
+# Installs one public version, presses "Update now" and expects the other. Publishes nothing.
+on:
+  workflow_dispatch:
+    inputs:
+      from: { description: Installed version, required: true }
+      to: { description: Newest public version, required: true }
+permissions:
+  contents: read
+env:
+  FROM: ${{ inputs.from }}
+  TO: ${{ inputs.to }}
+  FILES: https://github.com/${{ github.repository }}/releases/download
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - shell: pwsh
+        run: |
+          $dir = "$env:RUNNER_TEMP"; $exe = "$dir\Notey.exe"
+          Invoke-WebRequest "$env:FILES/v$env:FROM/Notey-$env:FROM-windows-x64.exe" -OutFile $exe
+          Invoke-WebRequest "$env:FILES/v$env:TO/Notey-$env:TO-windows-x64.exe" -OutFile "$dir\expected"
+          $want = (Get-FileHash "$dir\expected").Hash
+          $env:NOTEY_VAULT = "$dir\vault"
+          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+          function Shot($name) {
+            $b = [Windows.Forms.Screen]::PrimaryScreen.Bounds
+            $i = New-Object Drawing.Bitmap $b.Width, $b.Height
+            [Drawing.Graphics]::FromImage($i).CopyFromScreen(0, 0, 0, 0, $b.Size)
+            $i.Save("$dir\$name.png")
+          }
+          # The first run only makes a note to keep.
+          $app = Start-Process $exe -PassThru; Start-Sleep 6
+          [void]$app.CloseMainWindow(); if (-not $app.WaitForExit(10000)) { throw "Notey did not close" }
+          $note = (Get-ChildItem "$dir\vault\notes\*.md")[0].FullName
+          [IO.File]::WriteAllText($note, "Kept through the update")
+          $app = Start-Process $exe -PassThru; Start-Sleep 12; Shot 1-popup
+          [void](New-Object -ComObject WScript.Shell).AppActivate($app.Id); Start-Sleep 1
+          [Windows.Forms.SendKeys]::SendWait("{ENTER}"); Start-Sleep 2; Shot 2-pressed
+          if (-not $app.WaitForExit(60000)) { Shot 3-stuck; throw "The old version is still open" }
+          Start-Sleep 8; Shot 3-after
+          if ((Get-FileHash $exe).Hash -ne $want) { throw "The file is not $env:TO" }
+          $new = @(Get-Process | Where-Object Path -eq $exe)
+          if ($new.Count -ne 1) { throw "Expected one open Notey, found $($new.Count)" }
+          if ((Get-Content $note -Raw).Trim() -ne "Kept through the update") { throw "The note changed" }
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with: { name: windows-update, path: "${{ runner.temp }}/*.png" }
+  linux:
+    runs-on: ubuntu-22.04
+    steps:
+      - run: |
+          cd "$RUNNER_TEMP"
+          curl -fsSLO "$FILES/v$FROM/Notey-$FROM-linux-x64.deb"
+          sudo apt-get update && sudo apt-get install -y xvfb imagemagick xdotool "./Notey-$FROM-linux-x64.deb"
+          # Nobody can type a password here, so this computer says yes to pkexec.
+          printf '[test]\nIdentity=unix-user:*\nAction=org.freedesktop.policykit.exec\nResultAny=yes\nResultInactive=yes\nResultActive=yes\n' |
+            sudo tee /etc/polkit-1/localauthority/50-local.d/test.pkla
+          export NOTEY_VAULT="$RUNNER_TEMP/vault"
+          cat > try.sh <<'T'
+          set -ex
+          notey & sleep 6; kill $!; wait $! || true
+          note=$(ls "$NOTEY_VAULT"/notes/*.md | head -1)
+          printf 'Kept through the update' > "$note"
+          notey & app=$!
+          sleep 12; import -window root 1-popup.png
+          xdotool search --name Notey windowfocus --sync key Return
+          sleep 2; import -window root 2-pressed.png
+          for i in $(seq 60); do kill -0 $app 2>/dev/null || break; sleep 1; done
+          sleep 8; import -window root 3-after.png
+          ! kill -0 $app 2>/dev/null
+          test "$(dpkg-query -W -f '${Version}' notey)" = "${TO/-/\~}"
+          test "$(pgrep -cx notey)" = 1
+          grep -qx 'Kept through the update' "$note"
+          pkill -x notey
+          T
+          xvfb-run -a -s "-screen 0 1280x900x24" bash try.sh
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with: { name: linux-update, path: "${{ runner.temp }}/*.png" }

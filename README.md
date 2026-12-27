@@ -27,7 +27,7 @@ Notes are still plain Markdown files, but the symbols stay hidden while you writ
 
 ## Updates
 
-From 0.1.0-beta.4 on, the installed app looks for a newer release on GitHub when it opens and every 6 hours after that. A popup then offers **Update now** or **Not now**. After **Not now** it asks again in 3 days, and an **Update** button stays in All Notes until then.
+From 0.1.0-beta.4 on, the installed app looks for a newer release on GitHub when it opens and every 6 hours after that. A popup then offers **Update now** or **Not now**. Betas are only offered to people already using one. After **Not now** it asks again in 3 days, and an **Update** button stays in All Notes until then.
 
 The check only asks GitHub for the public list of releases. Notes and names are never sent. Every download is compared with the checksum GitHub lists for it before it is installed. On Windows the updated file keeps its old name, so the version in the name can be out of date.
 
