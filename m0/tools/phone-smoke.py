@@ -133,6 +133,10 @@ def card_action(label):
 token="NoteyQA"+str(time.time_ns())[-10:]
 # An open menu or keyboard from before would catch the first taps.
 relaunch()
+find("All Notes")
+if any(i.get("text")=="New Note" for i in nodes()):
+    raise RuntimeError("New Note belongs in All Notes only")
+touch("All Notes")
 touch("New Note")
 tap(next(i for i in nodes() if i.get("class")=="android.widget.EditText"))
 type_text(token)

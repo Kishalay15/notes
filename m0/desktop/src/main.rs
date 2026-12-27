@@ -335,7 +335,7 @@ slint::slint! {
                     Rectangle { horizontal-stretch: 1; }
                     Action { label: Theme.dark ? "Light Mode" : "Dark Mode"; glyph: @image-url("../assets/icons/icon_theme.svg");
                         clicked => { root.toggle-theme(); } }
-                    Action { label: "New Note"; glyph: @image-url("../assets/icons/icon_new_note.svg"); primary: true; enabled: !root.busy;
+                    if root.listing && !root.in-trash: Action { label: "New Note"; glyph: @image-url("../assets/icons/icon_new_note.svg"); primary: true; enabled: !root.busy;
                         clicked => { root.navigate(""); } }
                 }
             }

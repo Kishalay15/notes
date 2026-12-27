@@ -138,7 +138,7 @@ private fun Notey(dark:Boolean, changeTheme:(Boolean)->Unit) {
                 val other = if(dark) "Light" else "Dark"
                 Action(if(trash) "" else other,R.drawable.icon_theme,
                     Modifier.semantics { contentDescription="$other mode" }) { changeTheme(!dark) }
-                Action(if(trash) "New" else "New Note",R.drawable.icon_new_note,fill=accent) { session.navigate(false) }
+                if(notes!=null && !trash) Action("New Note",R.drawable.icon_new_note,fill=accent) { session.navigate(false) }
             }
         }
         HorizontalDivider(thickness=2.dp,color=line)
